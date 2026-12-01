@@ -2,8 +2,8 @@ import type { Translations } from "./en";
 
 const zhCN: Translations = {
   // Page titles
-  "auth.pageTitle": "需要认证 - NetBird 服务",
-  "error.pageTitle": "{title} - NetBird 服务",
+  "auth.pageTitle": "需要认证 - Cloink 服务",
+  "error.pageTitle": "{title} - Cloink 服务",
 
   // App (Authentication page)
   "auth.title": "需要认证",
@@ -48,13 +48,15 @@ const zhCN: Translations = {
   "proxyError.configurationError": "配置错误",
   "proxyError.configurationErrorMessage": "由于配置问题，无法处理请求。请刷新页面重试。",
   "proxyError.proxyNotConnected": "代理未连接",
-  "proxyError.proxyNotConnectedMessage": "代理未连接到 NetBird 网络。请稍后重试或联系管理员。",
+  "proxyError.proxyNotConnectedMessage": "代理未连接到 Cloink 网络。请稍后重试或联系管理员。",
+  "proxyError.destinationNotAllowed": "目标地址不被允许",
+  "proxyError.destinationNotAllowedMessage": "此代理不允许连接到私有或内部地址。请联系管理员。",
   "proxyError.serviceOverloaded": "服务过载",
   "proxyError.serviceOverloadedMessage": "服务当前正在处理过多请求。请稍后重试。",
   "proxyError.serviceUnavailable": "服务不可用",
   "proxyError.serviceUnavailableMessage": "连接服务被拒绝。请验证服务是否正在运行并重试。",
   "proxyError.peerNotConnected": "节点未连接",
-  "proxyError.peerNotConnectedMessage": "无法建立与节点的连接。请确保节点正在运行并已连接到 NetBird 网络。",
+  "proxyError.peerNotConnectedMessage": "无法建立与节点的连接。请确保节点正在运行并已连接到 Cloink 网络。",
   "proxyError.connectionError": "连接错误",
   "proxyError.connectionErrorMessage": "连接服务时发生意外错误。请稍后重试。",
 

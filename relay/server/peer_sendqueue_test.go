@@ -70,6 +70,8 @@ func (f *fakeConn) RemoteAddr() net.Addr { return &net.TCPAddr{} }
 
 func (f *fakeConn) Protocol() string { return "fake" }
 
+func (f *fakeConn) MaxMessageSize() int { return messages.MaxMessageSize }
+
 func (f *fakeConn) Close() error {
 	f.closed.Store(true)
 	return nil

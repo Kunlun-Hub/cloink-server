@@ -272,6 +272,7 @@ func (c *loadConn) Write(ctx context.Context, b []byte) (int, error) {
 
 func (c *loadConn) RemoteAddr() net.Addr { return &net.TCPAddr{} }
 func (c *loadConn) Protocol() string     { return "load-fake" }
+func (c *loadConn) MaxMessageSize() int  { return messages.MaxMessageSize }
 
 func (c *loadConn) Close() error {
 	if c.closed.CompareAndSwap(false, true) {
@@ -401,7 +402,7 @@ func runLoadMesh(t *testing.T, cfg loadConfig, queueSize int) loadResult {
 				}
 				payload := make([]byte, cfg.pktSize)
 				binary.BigEndian.PutUint64(payload, uint64(time.Now().UnixNano()))
-				msg, err := messages.MarshalTransportMsg(ids[dst], payload)
+				msg, err := messages.MarshalTransportMsg(messages.ProtocolV1, ids[dst], payload)
 				if err != nil {
 					t.Errorf("marshal transport msg: %v", err)
 					return

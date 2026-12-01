@@ -128,7 +128,7 @@ func TestManagerRejectsCandidateFromStaleConfigGeneration(t *testing.T) {
 	oldClient := NewClient("rel://old", manager.tokenStore, "peer-local", iface.DefaultMTU)
 	candidate := NewClient("rel://candidate", manager.tokenStore, "peer-local", iface.DefaultMTU)
 	candidate.mu.Lock()
-	candidate.serviceIsRunning = true
+	candidate.session = &session{client: candidate, done: make(chan struct{})}
 	candidate.mu.Unlock()
 	manager.running.Store(true)
 	manager.relayClient = oldClient

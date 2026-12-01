@@ -103,10 +103,7 @@ func (hc *Sender) StartHealthCheck(ctx context.Context) {
 	for {
 		select {
 		case <-ticker.C:
-			select {
-			case hc.HealthCheck <- struct{}{}:
-			default:
-			}
+			hc.requestHealthCheck()
 		case <-hc.ack:
 			failureCounter = 0
 			resetTimeout()
@@ -133,5 +130,12 @@ func (hc *Sender) StartHealthCheck(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		}
+	}
+}
+
+func (hc *Sender) requestHealthCheck() {
+	select {
+	case hc.HealthCheck <- struct{}{}:
+	default:
 	}
 }

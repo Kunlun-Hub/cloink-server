@@ -92,8 +92,7 @@ func (p *ReverseProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !exists {
-		p.serveRouteError(w, r, http.StatusNotFound, "proxyError.serviceNotFound",
-			"proxyError.serviceNotFoundMessage")
+		p.serveRouteError(w, r, http.StatusNotFound, ServiceNotFoundTitle, ServiceNotFoundMessage)
 		return
 	}
 
@@ -163,6 +162,13 @@ func targetRequiresMiddleware(target *PathTarget) bool {
 
 // serveRouteError marks the request as un-routed on any captured-data
 // context and renders the proxy error page.
+// ServiceNotFoundTitle and ServiceNotFoundMessage are the error page an unknown
+// host receives. A refused private service reuses them so its 404 reads the same.
+const (
+	ServiceNotFoundTitle   = "proxyError.serviceNotFound"
+	ServiceNotFoundMessage = "proxyError.serviceNotFoundMessage"
+)
+
 func (p *ReverseProxy) serveRouteError(w http.ResponseWriter, r *http.Request, status int, title, message string) {
 	if cd := CapturedDataFromContext(r.Context()); cd != nil {
 		cd.SetOrigin(OriginNoRoute)
@@ -864,8 +870,8 @@ func classifyProxyError(err error) (title, message string, code int, status web.
 			web.ErrorStatus{Proxy: false, Destination: false}
 
 	case errors.Is(err, roundtrip.ErrDirectUpstreamBlocked):
-		return "Destination Not Allowed",
-			"This proxy does not connect to private or internal addresses. Please contact your administrator.",
+		return "proxyError.destinationNotAllowed",
+			"proxyError.destinationNotAllowedMessage",
 			http.StatusBadGateway,
 			web.ErrorStatus{Proxy: false, Destination: false}
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +10,8 @@ import (
 
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
+
+const listenerWaitTimeout = 2 * time.Second
 
 // A subscriber must hear about every registration of a peer it is interested in,
 // not only the first one. After a silent network loss the peer re-registers with
@@ -54,45 +57,187 @@ func TestListener_NoOnlineAfterInterestRemoved(t *testing.T) {
 	}
 }
 
-// Events that pile up while the listener is busy are delivered in the order they
-// happened. A peer that went offline and registered again in the meantime must be
-// reported offline first, followed by the new online registration.
-func TestListener_BatchedEventsKeepOrder(t *testing.T) {
-	a := messages.HashID("peer-a")
-	b := messages.HashID("peer-b")
-	c := messages.HashID("peer-c")
+type stalledListener struct {
+	notifier *PeerNotifier
+	listener *Listener
+	release  func()
 
-	l := newListener(t.Context())
-	l.AddInterestedPeers([]messages.PeerID{a, b, c})
-	l.peerWentOffline(a)
-	l.peerComeOnline(a)
-	l.peerComeOnline(b)
-	l.peerComeOnline(b)
-	l.peerWentOffline(b)
-	l.peerComeOnline(c)
+	mu        sync.Mutex
+	delivered map[messages.PeerID][]bool
+}
 
-	type notification struct {
-		online bool
-		ids    []messages.PeerID
+func newStalledListener(t *testing.T) *stalledListener {
+	t.Helper()
+	blocker := messages.HashID("blocker")
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	s := &stalledListener{
+		notifier:  NewPeerNotifier(),
+		release:   sync.OnceFunc(func() { close(release) }),
+		delivered: make(map[messages.PeerID][]bool),
 	}
-	notifications := make(chan notification, 8)
-	go l.listenForEvents(
-		func(ids []messages.PeerID) { notifications <- notification{online: true, ids: ids} },
-		func(ids []messages.PeerID) { notifications <- notification{online: false, ids: ids} },
+	s.listener = s.notifier.NewListener(
+		func(ids []messages.PeerID) {
+			if len(ids) == 1 && ids[0] == blocker {
+				close(entered)
+				<-release
+				return
+			}
+			s.record(ids, true)
+		},
+		func(ids []messages.PeerID) {
+			s.record(ids, false)
+		},
 	)
+	t.Cleanup(func() {
+		s.release()
+		s.notifier.RemoveListener(s.listener)
+	})
 
-	want := []notification{
-		{online: false, ids: []messages.PeerID{a}},
-		{online: true, ids: []messages.PeerID{a, b, b}},
-		{online: false, ids: []messages.PeerID{b}},
-		{online: true, ids: []messages.PeerID{c}},
+	s.listener.AddInterestedPeers([]messages.PeerID{blocker})
+	s.notifier.PeerCameOnline(blocker)
+	select {
+	case <-entered:
+	case <-time.After(listenerWaitTimeout):
+		require.Fail(t, "the listener must start delivering the blocker notification")
 	}
-	for i, w := range want {
-		select {
-		case got := <-notifications:
-			assert.Equal(t, w, got, "notification %d", i)
-		case <-time.After(time.Second):
-			require.FailNowf(t, "missing notification", "notification %d", i)
+	return s
+}
+
+func (s *stalledListener) record(ids []messages.PeerID, online bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		s.delivered[id] = append(s.delivered[id], online)
+	}
+}
+
+func (s *stalledListener) deliveredTo(id messages.PeerID) []bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]bool(nil), s.delivered[id]...)
+}
+
+func (s *stalledListener) publish(id messages.PeerID, online bool) {
+	if !online {
+		s.notifier.PeerWentOffline(id)
+		return
+	}
+	s.listener.AddInterestedPeers([]messages.PeerID{id})
+	s.notifier.PeerCameOnline(id)
+}
+
+func (s *stalledListener) waitDelivered(t *testing.T, id messages.PeerID, count int) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(s.deliveredTo(id)) >= count
+	}, listenerWaitTimeout, time.Millisecond, "the notifications must be delivered")
+}
+
+// A sentinel published after the awaited notifications lands in a later round, so
+// its delivery proves that every earlier round has been delivered completely.
+func (s *stalledListener) waitRoundsDelivered(t *testing.T) {
+	t.Helper()
+	sentinel := messages.HashID("sentinel")
+	s.publish(sentinel, true)
+	s.waitDelivered(t, sentinel, 1)
+}
+
+func TestListener_KeepsPerPeerOrderWhileStalled(t *testing.T) {
+	const online, offline = true, false
+
+	cases := []struct {
+		name      string
+		published []bool
+		want      []bool
+	}{
+		{"offline then online", []bool{offline, online}, []bool{offline, online}},
+		{"online then offline", []bool{online, offline}, []bool{online, offline}},
+		{"offline twice", []bool{offline, offline}, []bool{offline}},
+		{"offline, online, offline", []bool{offline, online, offline}, []bool{offline}},
+		{"online, offline, online", []bool{online, offline, online}, []bool{online}},
+		{"four flaps starting offline", []bool{offline, online, offline, online}, []bool{offline, online}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStalledListener(t)
+			peerID := messages.HashID("peer")
+			s.listener.AddInterestedPeers([]messages.PeerID{peerID})
+
+			for _, state := range tc.published {
+				s.publish(peerID, state)
+			}
+			s.release()
+
+			s.waitDelivered(t, peerID, len(tc.want))
+			s.waitRoundsDelivered(t)
+			assert.Equal(t, tc.want, s.deliveredTo(peerID), "the peer's notifications must keep their order")
+		})
+	}
+}
+
+func TestListener_PendingStaysBoundedWhileStalled(t *testing.T) {
+	s := newStalledListener(t)
+	peerID := messages.HashID("peer")
+
+	flapped := make(chan struct{})
+	go func() {
+		defer close(flapped)
+		for range 10000 {
+			s.publish(peerID, true)
+			s.publish(peerID, false)
 		}
+	}()
+	select {
+	case <-flapped:
+	case <-time.After(listenerWaitTimeout):
+		require.Fail(t, "publishing must not block on a stalled listener")
 	}
+
+	s.listener.mu.Lock()
+	pending := len(s.listener.pending)
+	s.listener.mu.Unlock()
+	assert.Equal(t, 1, pending, "a flapping peer must occupy a single pending entry")
+
+	s.release()
+	s.waitDelivered(t, peerID, 2)
+	s.waitRoundsDelivered(t)
+	assert.Equal(t, []bool{true, false}, s.deliveredTo(peerID), "the flaps must collapse to one online and one offline notification")
+}
+
+func TestListener_UnsubscribeDropsPending(t *testing.T) {
+	s := newStalledListener(t)
+	peerID := messages.HashID("peer")
+
+	s.publish(peerID, true)
+	s.publish(peerID, false)
+	s.listener.RemoveInterestedPeer([]messages.PeerID{peerID})
+	s.release()
+
+	s.waitRoundsDelivered(t)
+	assert.Empty(t, s.deliveredTo(peerID), "an unsubscribed peer must not be notified")
+}
+
+func TestNotifier_RemoveListenerWhileStalled(t *testing.T) {
+	s := newStalledListener(t)
+	peerID := messages.HashID("peer")
+	s.publish(peerID, true)
+
+	removed := make(chan struct{})
+	go func() {
+		defer close(removed)
+		s.notifier.RemoveListener(s.listener)
+	}()
+	select {
+	case <-removed:
+	case <-time.After(listenerWaitTimeout):
+		require.Fail(t, "a stalled listener must be removable")
+	}
+
+	s.release()
+	s.notifier.PeerWentOffline(peerID)
+	assert.Never(t, func() bool {
+		return len(s.deliveredTo(peerID)) > 0
+	}, 100*time.Millisecond, 5*time.Millisecond, "a removed listener must not deliver notifications")
 }

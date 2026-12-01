@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"hash/fnv"
 	"sync"
 
@@ -14,6 +15,8 @@ const shardCount = 32
 type IPeer interface {
 	Close()
 	ID() messages.PeerID
+	// Authenticated reports whether the peer proved it holds the keys its token is bound to.
+	Authenticated() bool
 }
 
 // shard holds the published and handshake-staged peer maps guarded by its own lock.
@@ -22,6 +25,10 @@ type shard struct {
 	peers  map[messages.PeerID]IPeer
 	staged map[messages.PeerID]IPeer
 }
+
+// ErrAuthenticatedPeerExists refuses a peer that would replace an authenticated one with the same
+// ID without being authenticated itself, which would let anyone knowing the ID take it over.
+var ErrAuthenticatedPeerExists = errors.New("an authenticated peer with this ID is connected")
 
 // Store is a thread-safe store of peers
 // It is used to store the peers that are connected to the relay server.
@@ -48,26 +55,38 @@ func (s *Store) shardFor(id messages.PeerID) *shard {
 	return &s.shards[h.Sum32()%shardCount]
 }
 
-// AddPeer adds a peer to the store
-// If the peer already exists, it will be replaced and the old peer will be closed
-// Returns true if the peer was replaced, false if it was added for the first time.
-func (s *Store) AddPeer(peer IPeer) bool {
+// AddPeer adds a peer to the store.
+// If the peer already exists, it will be replaced and the old peer will be closed, unless the
+// old peer is authenticated and the new one is not.
+// Returns true if the peer was replaced, false if it was added for the first time. When an
+// unauthenticated peer claims the ID of an authenticated one it returns ErrAuthenticatedPeerExists:
+// the new peer is not stored and the old one stays open.
+func (s *Store) AddPeer(peer IPeer) (bool, error) {
 	sh := s.shardFor(peer.ID())
 	sh.mu.Lock()
-	defer sh.mu.Unlock()
 
-	if stagedPeer, ok := sh.staged[peer.ID()]; ok && stagedPeer != peer {
-		stagedPeer.Close()
+	oldPeer, ok := sh.peers[peer.ID()]
+	if ok && oldPeer.Authenticated() && !peer.Authenticated() {
+		sh.mu.Unlock()
+		return false, ErrAuthenticatedPeerExists
+	}
+
+	var stagedToClose IPeer
+	if stagedPeer, hasStaged := sh.staged[peer.ID()]; hasStaged && stagedPeer != peer {
+		stagedToClose = stagedPeer
 		delete(sh.staged, peer.ID())
 	}
 
-	odlPeer, ok := sh.peers[peer.ID()]
-	if ok {
-		odlPeer.Close()
-	}
-
 	sh.peers[peer.ID()] = peer
-	return ok
+	sh.mu.Unlock()
+
+	if stagedToClose != nil {
+		stagedToClose.Close()
+	}
+	if ok && oldPeer != peer {
+		oldPeer.Close()
+	}
+	return ok, nil
 }
 
 // StagePeer records an authenticated peer without publishing it as online. Staged
@@ -77,36 +96,50 @@ func (s *Store) AddPeer(peer IPeer) bool {
 func (s *Store) StagePeer(peer IPeer) {
 	sh := s.shardFor(peer.ID())
 	sh.mu.Lock()
-	defer sh.mu.Unlock()
 
+	var oldToClose IPeer
 	if old, ok := sh.staged[peer.ID()]; ok && old != peer {
-		old.Close()
+		oldToClose = old
 	}
 	sh.staged[peer.ID()] = peer
+	sh.mu.Unlock()
+
+	if oldToClose != nil {
+		oldToClose.Close()
+	}
 }
 
 // PublishPeer moves a staged peer into the published set after authentication.
 // The second return value is false when another handshake staged the same peer ID
 // after this peer, in which case the caller must close this connection instead of
 // starting it. The first return value reports whether an online peer was replaced.
-func (s *Store) PublishPeer(peer IPeer) (replaced bool, published bool) {
+// If an authenticated peer is already published and this peer is not authenticated,
+// ErrAuthenticatedPeerExists is returned and the existing peer stays open.
+func (s *Store) PublishPeer(peer IPeer) (replaced bool, published bool, err error) {
 	sh := s.shardFor(peer.ID())
 	sh.mu.Lock()
-	defer sh.mu.Unlock()
 
 	if stagedPeer, ok := sh.staged[peer.ID()]; ok {
 		if stagedPeer != peer {
-			return false, false
+			sh.mu.Unlock()
+			return false, false, nil
 		}
 		delete(sh.staged, peer.ID())
 	}
 
 	oldPeer, ok := sh.peers[peer.ID()]
+	if ok && oldPeer != peer && oldPeer.Authenticated() && !peer.Authenticated() {
+		sh.mu.Unlock()
+		return false, false, ErrAuthenticatedPeerExists
+	}
+
+	sh.peers[peer.ID()] = peer
+	sh.mu.Unlock()
+
 	if ok && oldPeer != peer {
 		oldPeer.Close()
 	}
-	sh.peers[peer.ID()] = peer
-	return ok, true
+	return ok, true, nil
 }
 
 // DeletePeer deletes a peer from the store

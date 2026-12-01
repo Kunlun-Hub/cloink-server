@@ -1071,7 +1071,7 @@ func TestClassifyProxyError(t *testing.T) {
 				Net: "tcp",
 				Err: roundtrip.ErrDirectUpstreamBlocked,
 			},
-			wantTitle:  "Destination Not Allowed",
+			wantTitle:  "proxyError.destinationNotAllowed",
 			wantCode:   http.StatusBadGateway,
 			wantStatus: web.ErrorStatus{Proxy: false, Destination: false},
 		},

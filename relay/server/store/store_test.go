@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -11,16 +12,43 @@ import (
 	"github.com/netbirdio/netbird/shared/relay/messages"
 )
 
+const storeWaitTimeout = 2 * time.Second
+
 type MocPeer struct {
-	id messages.PeerID
+	id            messages.PeerID
+	authenticated bool
+	closed        bool
+}
+
+type blockingPeer struct {
+	id      messages.PeerID
+	entered chan struct{}
+	release chan struct{}
 }
 
 func (m *MocPeer) Close() {
+	m.closed = true
+}
 
+func (m *MocPeer) Authenticated() bool {
+	return m.authenticated
 }
 
 func (m *MocPeer) ID() messages.PeerID {
 	return m.id
+}
+
+func (p *blockingPeer) Close() {
+	close(p.entered)
+	<-p.release
+}
+
+func (p *blockingPeer) Authenticated() bool {
+	return false
+}
+
+func (p *blockingPeer) ID() messages.PeerID {
+	return p.id
 }
 
 func TestStore_DeletePeer(t *testing.T) {
@@ -28,7 +56,7 @@ func TestStore_DeletePeer(t *testing.T) {
 
 	pID := messages.HashID("peer_one")
 	p := &MocPeer{id: pID}
-	s.AddPeer(p)
+	_, _ = s.AddPeer(p)
 	s.DeletePeer(p)
 	if _, ok := s.Peer(pID); ok {
 		t.Errorf("peer was not deleted")
@@ -44,8 +72,8 @@ func TestStore_DeleteDeprecatedPeer(t *testing.T) {
 	p1 := &MocPeer{id: pID1}
 	p2 := &MocPeer{id: pID2}
 
-	s.AddPeer(p1)
-	s.AddPeer(p2)
+	_, _ = s.AddPeer(p1)
+	_, _ = s.AddPeer(p2)
 	s.DeletePeer(p1)
 
 	if _, ok := s.Peer(pID2); !ok {
@@ -72,7 +100,8 @@ func TestStore_StagedPeerIsRoutableButNotPublished(t *testing.T) {
 	require.True(t, ok, "a staged peer must still be routable")
 	assert.Same(t, peer, routable)
 
-	replaced, ok := s.PublishPeer(peer)
+	replaced, ok, err := s.PublishPeer(peer)
+	require.NoError(t, err)
 	assert.False(t, replaced, "the first publication must not report a replacement")
 	require.True(t, ok, "the staged peer must be publishable")
 
@@ -100,7 +129,9 @@ func TestStore_ShardedAddAndGet(t *testing.T) {
 	const n = 1000
 	for i := 0; i < n; i++ {
 		id := messages.HashID(fmt.Sprintf("shard-test-peer-%d", i))
-		if replaced := s.AddPeer(&MocPeer{id: id}); replaced {
+		replaced, err := s.AddPeer(&MocPeer{id: id})
+		require.NoError(t, err)
+		if replaced {
 			t.Fatalf("peer %d reported as replaced on first add", i)
 		}
 	}
@@ -126,7 +157,8 @@ func TestStore_ShardsDistributePeers(t *testing.T) {
 
 	const n = 1000
 	for i := 0; i < n; i++ {
-		s.AddPeer(&MocPeer{id: messages.HashID(fmt.Sprintf("dist-%d", i))})
+		_, err := s.AddPeer(&MocPeer{id: messages.HashID(fmt.Sprintf("dist-%d", i))})
+		require.NoError(t, err)
 	}
 
 	nonEmpty := 0
@@ -151,7 +183,7 @@ func TestStore_ShardedConcurrentAccess(t *testing.T) {
 			for i := 0; i < 200; i++ {
 				id := messages.HashID(fmt.Sprintf("worker-%d-peer-%d", w, i))
 				p := &MocPeer{id: id}
-				s.AddPeer(p)
+				_, _ = s.AddPeer(p)
 				if _, ok := s.Peer(id); !ok {
 					t.Errorf("peer %s not found right after add", id)
 					return
@@ -173,9 +205,93 @@ func TestStore_GetOnlinePeersAndRegisterInterest(t *testing.T) {
 
 	onlineID := messages.HashID("online-peer")
 	offlineID := messages.HashID("offline-peer")
-	s.AddPeer(&MocPeer{id: onlineID})
+	_, err := s.AddPeer(&MocPeer{id: onlineID})
+	require.NoError(t, err)
 
 	online := s.GetOnlinePeersAndRegisterInterest([]messages.PeerID{onlineID, offlineID}, listener)
 	require.Len(t, online, 1)
 	assert.Equal(t, onlineID, online[0])
+}
+
+func TestStore_AuthenticatedPeerIsNotTakenOver(t *testing.T) {
+	id := messages.HashID("peer_one")
+
+	tests := []struct {
+		name                               string
+		oldAuthenticated, newAuthenticated bool
+		wantReplaced                       bool
+	}{
+		{"legacy replaces legacy", false, false, true},
+		{"authenticated replaces legacy", false, true, true},
+		{"authenticated replaces authenticated", true, true, true},
+		{"legacy cannot replace authenticated", true, false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStore()
+			oldPeer := &MocPeer{id: id, authenticated: tc.oldAuthenticated}
+			newPeer := &MocPeer{id: id, authenticated: tc.newAuthenticated}
+			_, err := s.AddPeer(oldPeer)
+			require.NoError(t, err)
+
+			replaced, err := s.AddPeer(newPeer)
+			stored, _ := s.Peer(id)
+			if !tc.wantReplaced {
+				assert.ErrorIs(t, err, ErrAuthenticatedPeerExists)
+				assert.Same(t, oldPeer, stored, "the authenticated peer must stay")
+				assert.False(t, oldPeer.closed, "the authenticated peer must not be closed")
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, replaced, "the second peer is a reconnection")
+			assert.Same(t, newPeer, stored, "the new peer must replace the old one")
+			assert.True(t, oldPeer.closed, "the replaced peer must be closed")
+		})
+	}
+}
+
+func TestStore_AddPeerClosesReplacedPeerOutsideLock(t *testing.T) {
+	s := NewStore()
+
+	id := messages.HashID("peer_one")
+	old := &blockingPeer{id: id, entered: make(chan struct{}), release: make(chan struct{})}
+	releaseOld := sync.OnceFunc(func() { close(old.release) })
+	t.Cleanup(releaseOld)
+	replacement := &MocPeer{id: id}
+	_, err := s.AddPeer(old)
+	require.NoError(t, err)
+
+	replaced := make(chan bool, 1)
+	go func() {
+		ok, _ := s.AddPeer(replacement)
+		replaced <- ok
+	}()
+	select {
+	case <-old.entered:
+	case <-time.After(storeWaitTimeout):
+		require.Fail(t, "the replaced peer must be closed")
+	}
+
+	stored := make(chan IPeer, 1)
+	go func() {
+		p, _ := s.Peer(id)
+		bystander := &MocPeer{id: messages.HashID("bystander")}
+		_, _ = s.AddPeer(bystander)
+		s.DeletePeer(bystander)
+		stored <- p
+	}()
+	select {
+	case p := <-stored:
+		assert.Same(t, replacement, p, "the replacement must be stored before the old peer is closed")
+	case <-time.After(storeWaitTimeout):
+		assert.Fail(t, "the store must stay usable while a replaced peer is closing")
+	}
+
+	releaseOld()
+	select {
+	case wasReplaced := <-replaced:
+		assert.True(t, wasReplaced, "replacing a peer must be reported")
+	case <-time.After(storeWaitTimeout):
+		assert.Fail(t, "adding the peer must finish once the replaced peer is closed")
+	}
 }

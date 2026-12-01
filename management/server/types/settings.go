@@ -200,6 +200,10 @@ type ExtraSettings struct {
 	FlowENCollectionEnabled  bool     `gorm:"default:false"`
 	FlowDnsCollectionEnabled bool     `gorm:"default:false"`
 
+	// UserEmailMappingEnabled opts in to resolving user IDs to emails in streamed
+	// activity events and network traffic events.
+	UserEmailMappingEnabled bool `gorm:"-"`
+
 	// Branding settings are stored on the account and exposed by the dashboard.
 	BrandingLogoDataURL     string
 	BrandingLogoDarkDataURL string
@@ -226,6 +230,7 @@ func (e *ExtraSettings) Copy() *ExtraSettings {
 		BrandingIconDataURL:       e.BrandingIconDataURL,
 		BrandingTabTitle:          e.BrandingTabTitle,
 		BrandingPrimaryColor:      e.BrandingPrimaryColor,
+		UserEmailMappingEnabled:   e.UserEmailMappingEnabled,
 	}
 }
 
@@ -255,4 +260,15 @@ func cloneRegisteredRelays(source map[string]RegisteredRelay) map[string]Registe
 		result[key] = value
 	}
 	return result
+}
+
+// CopyIntegrationFieldsFrom overwrites the integration-owned fields, which are not
+// persisted with the account settings, with the values from src.
+func (e *ExtraSettings) CopyIntegrationFieldsFrom(src *ExtraSettings) {
+	e.FlowEnabled = src.FlowEnabled
+	e.FlowGroups = slices.Clone(src.FlowGroups)
+	e.FlowPacketCounterEnabled = src.FlowPacketCounterEnabled
+	e.FlowENCollectionEnabled = src.FlowENCollectionEnabled
+	e.FlowDnsCollectionEnabled = src.FlowDnsCollectionEnabled
+	e.UserEmailMappingEnabled = src.UserEmailMappingEnabled
 }

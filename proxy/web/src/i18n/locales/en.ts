@@ -1,7 +1,7 @@
 const en = {
   // Page titles
-  "auth.pageTitle": "Authentication Required - NetBird Service",
-  "error.pageTitle": "{title} - NetBird Service",
+  "auth.pageTitle": "Authentication Required - Cloink Service",
+  "error.pageTitle": "{title} - Cloink Service",
 
   // App (Authentication page)
   "auth.title": "Authentication Required",
@@ -46,13 +46,15 @@ const en = {
   "proxyError.configurationError": "Configuration Error",
   "proxyError.configurationErrorMessage": "The request could not be processed due to a configuration issue. Please refresh the page and try again.",
   "proxyError.proxyNotConnected": "Proxy Not Connected",
-  "proxyError.proxyNotConnectedMessage": "The proxy is not connected to the NetBird network. Please try again later or contact your administrator.",
+  "proxyError.proxyNotConnectedMessage": "The proxy is not connected to the Cloink network. Please try again later or contact your administrator.",
+  "proxyError.destinationNotAllowed": "Destination Not Allowed",
+  "proxyError.destinationNotAllowedMessage": "This proxy does not connect to private or internal addresses. Please contact your administrator.",
   "proxyError.serviceOverloaded": "Service Overloaded",
   "proxyError.serviceOverloadedMessage": "The service is currently handling too many requests. Please try again shortly.",
   "proxyError.serviceUnavailable": "Service Unavailable",
   "proxyError.serviceUnavailableMessage": "The connection to the service was refused. Please verify that the service is running and try again.",
   "proxyError.peerNotConnected": "Peer Not Connected",
-  "proxyError.peerNotConnectedMessage": "The connection to the peer could not be established. Please ensure the peer is running and connected to the NetBird network.",
+  "proxyError.peerNotConnectedMessage": "The connection to the peer could not be established. Please ensure the peer is running and connected to the Cloink network.",
   "proxyError.connectionError": "Connection Error",
   "proxyError.connectionErrorMessage": "An unexpected error occurred while connecting to the service. Please try again later.",
 

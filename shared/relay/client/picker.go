@@ -3,6 +3,7 @@ package client
 import (
 	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"maps"
@@ -39,9 +40,9 @@ func absDuration(d time.Duration) time.Duration {
 }
 
 type connResult struct {
-	RelayClient *Client
-	Url         string
-	Err         error
+	Session *session
+	Url     string
+	Err     error
 }
 
 type pickerConfig struct {
@@ -63,6 +64,7 @@ type ServerPicker struct {
 	ConnectionTimeout time.Duration
 	TransportFallback *transportFallback
 	NetEvents         NetEvents
+	AuthKey           ed25519.PrivateKey
 	CooldownDuration  time.Duration
 
 	// rttLookup returns the cached dial RTT for a relay URL, set by the
@@ -82,37 +84,60 @@ type ServerPicker struct {
 	failureKinds map[string]relayFailureKind
 }
 
+func (sp *ServerPicker) Pick(parentCtx context.Context) (*session, error) {
+	return sp.pickSession(parentCtx, sp.loadConfig(), false)
+}
+
 func (sp *ServerPicker) PickServer(parentCtx context.Context) (*Client, error) {
-	return sp.pickServer(parentCtx, sp.loadConfig(), false)
+	s, err := sp.Pick(parentCtx)
+	if err != nil {
+		return nil, err
+	}
+	return s.client, nil
 }
 
 // PickServerFrom limits a selection attempt to the supplied Relay URLs while
 // retaining transport fallback and cooldown state.
 func (sp *ServerPicker) PickServerFrom(parentCtx context.Context, serverURLs []string) (*Client, error) {
-	config := sp.loadConfig()
-	config.serverURLs = slices.Clone(serverURLs)
-	if config.forcedURL != "" && !slices.Contains(config.serverURLs, config.forcedURL) {
-		config.forcedURL = ""
+	s, err := sp.pickSessionFrom(parentCtx, serverURLs, false)
+	if err != nil {
+		return nil, err
 	}
-	return sp.pickServer(parentCtx, config, false)
+	return s.client, nil
 }
 
 // PickServerFromWithCooldownBypass is used by a preflight or a probe-confirmed
 // migration. The caller already observed the relay as healthy, so a stale
 // transient cooldown must not prevent the candidate from being dialed.
 func (sp *ServerPicker) PickServerFromWithCooldownBypass(parentCtx context.Context, serverURLs []string) (*Client, error) {
+	s, err := sp.pickSessionFrom(parentCtx, serverURLs, true)
+	if err != nil {
+		return nil, err
+	}
+	return s.client, nil
+}
+
+func (sp *ServerPicker) pickSessionFrom(parentCtx context.Context, serverURLs []string, bypassCooldown bool) (*session, error) {
 	config := sp.loadConfig()
 	config.serverURLs = slices.Clone(serverURLs)
 	if config.forcedURL != "" && !slices.Contains(config.serverURLs, config.forcedURL) {
 		config.forcedURL = ""
 	}
-	return sp.pickServer(parentCtx, config, true)
+	return sp.pickSession(parentCtx, config, bypassCooldown)
 }
 
 // PickStandbyWithFallback dials standbyURL immediately and, if it fails or does
 // not complete within standbyFailoverGrace (800ms), dials all remaining
 // fallbackURLs in parallel while keeping standbyURL in flight.
 func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, standbyURL string, fallbackURLs []string) (*Client, error) {
+	s, err := sp.pickSessionStandbyWithFallback(parentCtx, standbyURL, fallbackURLs)
+	if err != nil {
+		return nil, err
+	}
+	return s.client, nil
+}
+
+func (sp *ServerPicker) pickSessionStandbyWithFallback(parentCtx context.Context, standbyURL string, fallbackURLs []string) (*session, error) {
 	config := sp.loadConfig()
 	if len(config.serverURLs) > 0 && standbyURL != "" && !slices.Contains(config.serverURLs, standbyURL) {
 		standbyURL = ""
@@ -127,7 +152,7 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 				all = append(all, u)
 			}
 		}
-		return sp.PickServerFrom(parentCtx, all)
+		return sp.pickSessionFrom(parentCtx, all, false)
 	}
 
 	now := time.Now()
@@ -144,7 +169,7 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 		if standbyURL != "" {
 			all = append(all, standbyURL)
 		}
-		return sp.PickServerFrom(parentCtx, all)
+		return sp.pickSessionFrom(parentCtx, all, false)
 	}
 
 	availableFallbacks := sp.availableNonForcedURLs(cleanFallbacks, now)
@@ -171,13 +196,13 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 			return
 		}
 		startedServers++
-		connectionCtx, connectionCancel := context.WithCancel(ctx)
+		connectionCtx, connectionCancel := context.WithCancel(parentCtx)
 		connectionCancels[url] = connectionCancel
 		go func(url string) {
 			select {
 			case concurrentLimiter <- struct{}{}:
 				defer func() { <-concurrentLimiter }()
-				sp.startConnection(connectionCtx, parentCtx, connResultChan, url)
+				sp.startConnectionWithContexts(connectionCtx, parentCtx, connResultChan, url)
 			case <-connectionCtx.Done():
 				connResultChan <- connResult{Url: url, Err: connectionCtx.Err()}
 			}
@@ -189,6 +214,11 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 			if url != selectedURL {
 				cancelConnection()
 			}
+		}
+	}
+	cancelAll := func() {
+		for _, cancelConnection := range connectionCancels {
+			cancelConnection()
 		}
 	}
 
@@ -229,16 +259,11 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 		case cr := <-connResultChan:
 			receivedResults++
 			if cr.Err == nil {
-				instanceURL, serverIP, err := cr.RelayClient.serverInstanceAddress()
-				if err != nil {
-					log.Infof("chosen failover Relay server: %s, instance address unavailable: %v", cr.Url, err)
-				} else {
-					log.Infof("chosen failover Relay server: %s, instance URL: %s, server IP: %s", cr.Url, instanceURL, serverIP)
-				}
+				log.Infof("chosen failover Relay server: %s, instance URL: %s, server IP: %s", cr.Url, cr.Session.instanceURL, connectedIP(cr.Session.conn))
 				sp.clearServerFailure(cr.Url)
 				cancelConnectionsExcept(cr.Url)
-				go sp.drainConnResults(connResultChan, receivedResults, startedServers)
-				return cr.RelayClient, nil
+				go sp.drainConnResults(connResultChan, receivedResults, startedServers, cancelAll)
+				return cr.Session, nil
 			}
 			log.Tracef("failed to connect to Relay server during failover: %s: %v", cr.Url, cr.Err)
 			sp.markServerFailure(cr.Url, time.Now(), cr.Err)
@@ -248,19 +273,18 @@ func (sp *ServerPicker) PickStandbyWithFallback(parentCtx context.Context, stand
 		case <-fallbackTimerC:
 			startFallbacks()
 		case <-ctx.Done():
-			cancelConnectionsExcept("")
 			stopFallbackTimer()
-			go sp.drainConnResults(connResultChan, receivedResults, startedServers)
+			go sp.drainConnResults(connResultChan, receivedResults, startedServers, cancelAll)
 			return nil, fmt.Errorf("failed to connect to any relay server: %w", ctx.Err())
 		}
 	}
 
 	stopFallbackTimer()
-	cancelConnectionsExcept("")
+	cancelAll()
 	return nil, errors.New("failed to connect to any relay server: all attempts failed")
 }
 
-func (sp *ServerPicker) pickServer(parentCtx context.Context, config pickerConfig, bypassCooldown bool) (*Client, error) {
+func (sp *ServerPicker) pickSession(parentCtx context.Context, config pickerConfig, bypassCooldown bool) (*session, error) {
 	connectionTimeout := sp.ConnectionTimeout
 	if connectionTimeout <= 0 {
 		connectionTimeout = defaultConnectionTimeout
@@ -285,13 +309,13 @@ func (sp *ServerPicker) pickServer(parentCtx context.Context, config pickerConfi
 
 	startConnection := func(url string) {
 		startedServers++
-		connectionCtx, connectionCancel := context.WithCancel(ctx)
+		connectionCtx, connectionCancel := context.WithCancel(parentCtx)
 		connectionCancels[url] = connectionCancel
 		go func(url string) {
 			select {
 			case concurrentLimiter <- struct{}{}:
 				defer func() { <-concurrentLimiter }()
-				sp.startConnection(connectionCtx, parentCtx, connResultChan, url)
+				sp.startConnectionWithContexts(connectionCtx, parentCtx, connResultChan, url)
 			case <-connectionCtx.Done():
 				// The picker still accounts for every scheduled attempt.
 				connResultChan <- connResult{Url: url, Err: connectionCtx.Err()}
@@ -304,6 +328,11 @@ func (sp *ServerPicker) pickServer(parentCtx context.Context, config pickerConfi
 			if url != selectedURL {
 				cancelConnection()
 			}
+		}
+	}
+	cancelAll := func() {
+		for _, cancelConnection := range connectionCancels {
+			cancelConnection()
 		}
 	}
 
@@ -334,16 +363,11 @@ func (sp *ServerPicker) pickServer(parentCtx context.Context, config pickerConfi
 		case cr := <-connResultChan:
 			receivedResults++
 			if cr.Err == nil {
-				instanceURL, serverIP, err := cr.RelayClient.serverInstanceAddress()
-				if err != nil {
-					log.Infof("chosen home Relay server: %s, instance address unavailable: %v", cr.Url, err)
-				} else {
-					log.Infof("chosen home Relay server: %s, instance URL: %s, server IP: %s", cr.Url, instanceURL, serverIP)
-				}
+				log.Infof("chosen home Relay server: %s, instance URL: %s, server IP: %s", cr.Url, cr.Session.instanceURL, connectedIP(cr.Session.conn))
 				sp.clearServerFailure(cr.Url)
 				cancelConnectionsExcept(cr.Url)
-				go sp.drainConnResults(connResultChan, receivedResults, startedServers)
-				return cr.RelayClient, nil
+				go sp.drainConnResults(connResultChan, receivedResults, startedServers, cancelAll)
+				return cr.Session, nil
 			}
 
 			log.Tracef("failed to connect to Relay server: %s: %v", cr.Url, cr.Err)
@@ -360,18 +384,17 @@ func (sp *ServerPicker) pickServer(parentCtx context.Context, config pickerConfi
 			startedUpTo = sp.startNextPriorityGroupWithConfig(config, serverURLs, startedUpTo, startConnection)
 			resetFallbackTimer()
 		case <-ctx.Done():
-			cancelConnectionsExcept("")
 			stopFallbackTimer()
-			// A connection may have completed between the timeout firing and
-			// its cancellation. Drain every scheduled result and close any
-			// late winner so the failed pick cannot leak a live client.
-			go sp.drainConnResults(connResultChan, receivedResults, startedServers)
+			// A connection may complete after the pick times out. Drain every
+			// scheduled result and close any late session so the failed pick
+			// cannot leak a live connection.
+			go sp.drainConnResults(connResultChan, receivedResults, startedServers, cancelAll)
 			return nil, fmt.Errorf("failed to connect to any relay server: %w", ctx.Err())
 		}
 	}
 
 	stopFallbackTimer()
-	cancelConnectionsExcept("")
+	cancelAll()
 	return nil, errors.New("failed to connect to any relay server: all attempts failed")
 }
 
@@ -609,25 +632,70 @@ func (sp *ServerPicker) storeConfig(config pickerConfig) {
 	}
 }
 
-func (sp *ServerPicker) drainConnResults(resultChan <-chan connResult, receivedResults, startedServers int) {
+func (sp *ServerPicker) drainConnResults(resultChan <-chan connResult, receivedResults, startedServers int, onDone func()) {
+	if onDone != nil {
+		defer onDone()
+	}
 	for ; receivedResults < startedServers; receivedResults++ {
 		cr := <-resultChan
-		if cr.Err == nil && cr.RelayClient != nil {
-			_ = cr.RelayClient.Close()
+		if cr.Err == nil && cr.Session != nil {
+			_ = cr.Session.Close(true)
 		}
 	}
 }
 
-func (sp *ServerPicker) startConnection(connectCtx, lifecycleCtx context.Context, resultChan chan connResult, url string) {
+func (sp *ServerPicker) startConnection(ctx context.Context, resultChan chan connResult, url string) {
+	sp.startConnectionWithContexts(ctx, ctx, resultChan, url)
+}
+
+func (sp *ServerPicker) startConnectionWithContexts(connectCtx, lifecycleCtx context.Context, resultChan chan connResult, url string) {
 	log.Infof("try to connecting to relay server: %s", url)
 	relayClient := NewClient(url, sp.TokenStore, sp.PeerID, sp.MTU)
 	relayClient.SetTransportFallback(sp.TransportFallback)
 	relayClient.netEvents = sp.NetEvents
-	err := relayClient.connectWithContexts(connectCtx, lifecycleCtx)
+	relayClient.authKey = sp.AuthKey
+	s, err := relayClient.connectSessionWithContexts(connectCtx, lifecycleCtx)
 	resultChan <- connResult{
-		RelayClient: relayClient,
-		Url:         url,
-		Err:         err,
+		Session: s,
+		Url:     url,
+		Err:     err,
+	}
+}
+
+func (sp *ServerPicker) processConnResults(ctx context.Context, resultChan chan connResult, pickedChan chan connResult) {
+	var hasSuccess bool
+	var errs []error
+	for numOfResults := 0; numOfResults < cap(resultChan); numOfResults++ {
+		cr := <-resultChan
+		if cr.Err != nil {
+			log.Tracef("failed to connect to Relay server: %s: %v", cr.Url, cr.Err)
+			errs = append(errs, cr.Err)
+			continue
+		}
+		log.Infof("connected to Relay server: %s", cr.Url)
+
+		first := !hasSuccess
+		hasSuccess = true
+		if first && handOver(ctx, pickedChan, cr) {
+			continue
+		}
+
+		log.Infof("closing unnecessary Relay connection to: %s", cr.Url)
+		if err := cr.Session.Close(true); err != nil {
+			log.Errorf("failed to close connection to %s: %v", cr.Url, err)
+		}
+	}
+	if !hasSuccess {
+		handOver(ctx, pickedChan, connResult{Err: pickErr(errs)})
+	}
+}
+
+func handOver(ctx context.Context, pickedChan chan connResult, cr connResult) bool {
+	select {
+	case pickedChan <- cr:
+		return true
+	case <-ctx.Done():
+		return false
 	}
 }
 

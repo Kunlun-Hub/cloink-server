@@ -256,6 +256,9 @@ func (h *handler) updateAccountRequestSettings(req api.PutApiAccountsAccountIdJS
 		if req.Settings.Extra.BrandingPrimaryColor != nil {
 			returnSettings.Extra.BrandingPrimaryColor = *req.Settings.Extra.BrandingPrimaryColor
 		}
+		if req.Settings.Extra.UserEmailMappingEnabled != nil {
+			returnSettings.Extra.UserEmailMappingEnabled = *req.Settings.Extra.UserEmailMappingEnabled
+		}
 	}
 
 	if req.Settings.JwtGroupsEnabled != nil {
@@ -495,6 +498,7 @@ func toAccountResponse(accountID string, settings *types.Settings, meta *types.A
 			BrandingIconDataUrl:                optionalBrandingString(settings.Extra.BrandingIconDataURL),
 			BrandingTabTitle:                   optionalBrandingString(settings.Extra.BrandingTabTitle),
 			BrandingPrimaryColor:               optionalBrandingString(settings.Extra.BrandingPrimaryColor),
+			UserEmailMappingEnabled:            &settings.Extra.UserEmailMappingEnabled,
 		}
 	}
 

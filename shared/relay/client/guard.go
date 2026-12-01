@@ -32,10 +32,7 @@ type NetworkWatcher interface {
 
 // Guard manage the reconnection tries to the Relay server in case of disconnection event.
 type Guard struct {
-	// OnNewRelayClient is a channel that is used to notify the relay manager about a new relay client instance.
-	OnNewRelayClient chan *Client
-	OnReconnected    chan struct{}
-	serverPicker     *ServerPicker
+	serverPicker *ServerPicker
 
 	// maxBackoffInterval caps the exponential backoff between reconnect
 	// attempts.
@@ -65,8 +62,6 @@ func NewGuard(sp *ServerPicker, maxBackoffInterval time.Duration, netWatcher Net
 		maxBackoffInterval = defaultMaxBackoffInterval
 	}
 	g := &Guard{
-		OnNewRelayClient:   make(chan *Client, 1),
-		OnReconnected:      make(chan struct{}, 1),
 		serverPicker:       sp,
 		maxBackoffInterval: maxBackoffInterval,
 		netWatcher:         netWatcher,
@@ -83,29 +78,36 @@ func (g *Guard) LastError() error {
 	return nil
 }
 
-// StartReconnectTrys is called when the relay client is disconnected from the relay server.
-// It attempts to reconnect to the relay server. The function first tries a quick reconnect
-// to the same server that was used before, if the server URL is still valid. If the quick
-// reconnect fails, it starts a ticker to periodically attempt server picking until it
-// succeeds or the context is done.
-//
-// Parameters:
-// - ctx: The context to control the lifecycle of the reconnection attempts.
-// - relayClient: The relay client instance that was disconnected.
+// StartReconnectTrys runs one reconnect round and discards the resulting session.
+// Kept for tests that verify single-flight reconnect guarding directly.
 func (g *Guard) StartReconnectTrys(ctx context.Context, relayClient *Client) {
+	if s := g.Reconnect(ctx, relayClient); s != nil {
+		_ = s.Close(true)
+	}
+}
+
+// Reconnect attempts to re-establish a home relay session after disconnection.
+// It prefers a preconnected hot standby, then immediate standby/fallback failover
+// when alternative relays exist, then a quick reconnect to the previous server,
+// and finally an exponential backoff picker loop.
+func (g *Guard) Reconnect(ctx context.Context, relayClient *Client) *session {
+	if ctx.Err() != nil {
+		return nil
+	}
 	if !g.reconnecting.CompareAndSwap(false, true) {
 		log.Debug("reconnect attempt already active; ignoring duplicate request")
-		return
+		return nil
 	}
 	defer g.reconnecting.Store(false)
 
 	if g.serverPicker != nil && g.serverPicker.takeHotStandby != nil {
 		if hot := g.serverPicker.takeHotStandby(); hot != nil {
-			log.Infof("promoting preconnected standby Relay %s immediately", hot.connectionURL)
-			g.setLastError(nil)
-			g.drainRelayClientChan()
-			g.OnNewRelayClient <- hot
-			return
+			if s := hot.CurrentSession(); s != nil {
+				log.Infof("promoting preconnected standby Relay %s immediately", hot.connectionURL)
+				g.setLastError(nil)
+				return s
+			}
+			_ = hot.Close()
 		}
 	}
 
@@ -120,19 +122,19 @@ func (g *Guard) StartReconnectTrys(ctx context.Context, relayClient *Client) {
 			}
 		}
 		if canTryImmediate {
-			if err := g.failoverFrom(ctx, relayClient.connectionURL); err == nil {
-				return
-			} else {
+			if s, err := g.failoverFrom(ctx, relayClient.connectionURL); err == nil && s != nil {
+				return s
+			} else if err != nil {
 				log.Errorf("immediate standby failover from %s failed: %s", relayClient.connectionURL, err)
 				g.setLastError(err)
 			}
 		}
-	} else if ok := g.tryToQuickReconnect(ctx, relayClient); ok {
+	} else if s := g.tryToQuickReconnect(ctx, relayClient); s != nil {
 		if g.isServerURLStillValid(relayClient) {
-			g.notifyReconnected()
-			return
+			g.setLastError(nil)
+			return s
 		}
-		_ = relayClient.Close()
+		_ = s.Close(true)
 	}
 
 	// start a ticker to pick a new server
@@ -144,7 +146,10 @@ func (g *Guard) StartReconnectTrys(ctx context.Context, relayClient *Client) {
 
 	for {
 		select {
-		case <-ticker.C:
+		case _, ok := <-ticker.C:
+			if !ok || ctx.Err() != nil {
+				return nil
+			}
 			if generation := g.backoffReset.Load(); generation != backoffGeneration {
 				backoffGeneration = generation
 				ticker.Stop()
@@ -155,21 +160,24 @@ func (g *Guard) StartReconnectTrys(ctx context.Context, relayClient *Client) {
 			// suspend reconnect attempts while the OS reports no usable network
 			if g.netWatcher != nil {
 				if waited, err := g.netWatcher.Wait(ctx); err != nil {
-					return
+					return nil
 				} else if waited {
 					ticker.Stop()
 					ticker = g.exponentTicker(ctx)
 					continue
 				}
 			}
-			if err := g.retry(ctx); err != nil {
+			log.Infof("try to pick up a new Relay server")
+			s, err := g.serverPicker.Pick(ctx)
+			if err != nil {
 				log.Errorf("failed to pick new Relay server: %s", err)
 				g.setLastError(err)
 				continue
 			}
-			return
+			g.setLastError(nil)
+			return s
 		case <-ctx.Done():
-			return
+			return nil
 		}
 	}
 }
@@ -178,37 +186,42 @@ func (g *Guard) setLastError(err error) {
 	g.lastErr.Store(&err)
 }
 
-func (g *Guard) tryToQuickReconnect(parentCtx context.Context, rc *Client) bool {
+func (g *Guard) tryToQuickReconnect(parentCtx context.Context, rc *Client) *session {
 	if rc == nil {
-		return false
+		return nil
 	}
 
 	if !g.isServerURLStillValid(rc) {
-		return false
+		return nil
 	}
 
 	if g.netWatcher != nil {
 		if ok := g.netWatcher.WaitSettled(parentCtx, quickReconnectBudget, verdictSettleWindow); !ok {
-			return false
+			return nil
 		}
 		// Still offline after the budget: leave the retry to the ticker.
 		if !g.netWatcher.IsOnline() {
-			return false
+			return nil
 		}
 	} else {
 		if cancelled := waitBeforeRetry(parentCtx); !cancelled {
-			return false
+			return nil
 		}
+	}
+
+	if parentCtx.Err() != nil {
+		return nil
 	}
 
 	log.Infof("try to reconnect to Relay server: %s", rc.connectionURL)
 
-	if err := rc.Connect(parentCtx); err != nil {
+	s, err := rc.ConnectSession(parentCtx)
+	if err != nil {
 		log.Errorf("failed to reconnect to relay server: %s", err)
 		g.setLastError(err)
-		return false
+		return nil
 	}
-	return true
+	return s
 }
 
 func (g *Guard) hasAlternativeRelay(failedURL string) bool {
@@ -223,7 +236,7 @@ func (g *Guard) hasAlternativeRelay(failedURL string) bool {
 	return false
 }
 
-func (g *Guard) failoverFrom(ctx context.Context, failedURL string) error {
+func (g *Guard) failoverFrom(ctx context.Context, failedURL string) (*session, error) {
 	configURLs := g.serverPicker.loadConfig().serverURLs
 	standbyURL := ""
 	if g.serverPicker.standbyLookup != nil {
@@ -238,39 +251,21 @@ func (g *Guard) failoverFrom(ctx context.Context, failedURL string) error {
 			fallbackURLs = append(fallbackURLs, u)
 		}
 	}
+	var (
+		s   *session
+		err error
+	)
 	if standbyURL == "" && len(fallbackURLs) == 0 {
-		return g.retry(ctx)
+		log.Infof("try to pick up a new Relay server")
+		s, err = g.serverPicker.Pick(ctx)
+	} else {
+		s, err = g.serverPicker.pickSessionStandbyWithFallback(ctx, standbyURL, fallbackURLs)
 	}
-	relayClient, err := g.serverPicker.PickStandbyWithFallback(ctx, standbyURL, fallbackURLs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	g.setLastError(nil)
-	g.drainRelayClientChan()
-	g.OnNewRelayClient <- relayClient
-	return nil
-}
-
-func (g *Guard) retry(ctx context.Context) error {
-	log.Infof("try to pick up a new Relay server")
-	relayClient, err := g.serverPicker.PickServer(ctx)
-	if err != nil {
-		return err
-	}
-	g.setLastError(nil)
-
-	// prevent to work with a deprecated Relay client instance
-	g.drainRelayClientChan()
-
-	g.OnNewRelayClient <- relayClient
-	return nil
-}
-
-func (g *Guard) drainRelayClientChan() {
-	select {
-	case <-g.OnNewRelayClient:
-	default:
-	}
+	return s, nil
 }
 
 func (g *Guard) isServerURLStillValid(rc *Client) bool {
@@ -280,14 +275,6 @@ func (g *Guard) isServerURLStillValid(rc *Client) bool {
 		}
 	}
 	return false
-}
-
-func (g *Guard) notifyReconnected() {
-	g.setLastError(nil)
-	select {
-	case g.OnReconnected <- struct{}{}:
-	default:
-	}
 }
 
 func (g *Guard) exponentTicker(ctx context.Context) *backoff.Ticker {

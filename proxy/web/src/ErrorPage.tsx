@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
-import {BookText, RotateCw, Globe, UserIcon, WaypointsIcon} from "lucide-react";
+import { RotateCw, Globe, UserIcon, WaypointsIcon } from "lucide-react";
 import { Title } from "@/components/Title";
 import { Description } from "@/components/Description";
 import Button from "@/components/Button";
-import { PoweredByNetBird } from "@/components/PoweredByNetBird";
 import { StatusCard } from "@/components/StatusCard";
 import type { ErrorData } from "@/data";
 import { useI18n } from "@/i18n/I18nProvider";
@@ -52,13 +51,6 @@ export function ErrorPage({ code, title, message, proxy = true, destination = tr
           <RotateCw size={16} />
           {t("error.refreshPage")}
         </Button>
-        <Button
-          variant="secondary"
-          onClick={() => globalThis.open("https://docs.netbird.io", "_blank", "noopener,noreferrer")}
-        >
-          <BookText size={16} />
-          {t("error.documentation")}
-        </Button>
       </div>
 
       {/* Request Info */}
@@ -70,8 +62,6 @@ export function ErrorPage({ code, title, message, proxy = true, destination = tr
           <span className="text-nb-gray-400">{t("error.timestamp")}:</span> {timestamp}
         </div>
       </div>
-
-      <PoweredByNetBird />
     </main>
   );
 }

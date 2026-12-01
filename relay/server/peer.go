@@ -24,6 +24,7 @@ const (
 	// no explicit size is configured. It absorbs bursts toward a slow peer
 	// without stalling the sender's read loop.
 	defaultSendQueueSize = 1024
+	sendQueueSize        = defaultSendQueueSize
 
 	// activitySampleInterval caps how often a peer reports activity metrics.
 	activitySampleInterval = time.Second
@@ -31,26 +32,35 @@ const (
 	errCloseConn = "failed to close connection to peer: %s"
 )
 
+var msgBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, bufferSize)
+		return &buf
+	},
+}
+
 // Peer represents a peer connection
 type Peer struct {
-	metrics  *metrics.Metrics
-	log      *log.Entry
-	id       messages.PeerID
-	version  messages.ProtocolVersion
-	enc      messages.Encoder
-	conn     listener.Conn
-	connMu   sync.RWMutex
-	store    *store.Store
-	notifier *store.PeerNotifier
+	metrics *metrics.Metrics
+	log     *log.Entry
+	id      messages.PeerID
+	version messages.ProtocolVersion
+	enc     messages.Encoder
+	// authenticated is set before the peer is stored and never changes after.
+	authenticated bool
+	conn          listener.Conn
+	connMu        sync.RWMutex
+	store         *store.Store
+	notifier      *store.PeerNotifier
 
 	ctx       context.Context
 	ctxCancel context.CancelFunc
 
-	// sendQueue carries outbound transport messages to the writer goroutine.
+	// sendQueue carries pooled outbound transport buffers to the writer goroutine.
 	// Only MsgTypeTransport packets go through the queue; control messages use
 	// the synchronous Write path because they are low-frequency and must not
-	// be dropped. A full queue drops packets instead of blocking the read loop.
-	sendQueue chan []byte
+	// be dropped. When full, the oldest queued message is dropped to make room.
+	sendQueue chan *[]byte
 	writerWg  sync.WaitGroup
 
 	// droppedPackets counts transport messages discarded because sendQueue was full.
@@ -65,11 +75,12 @@ type Peer struct {
 	notificationMutex sync.Mutex
 }
 
-// NewPeer creates a new Peer instance and prepare custom logging.
-// sendQueueSize bounds the async transport send queue; values <= 0 select defaultSendQueueSize.
-func NewPeer(metrics *metrics.Metrics, id messages.PeerID, version messages.ProtocolVersion, conn listener.Conn, store *store.Store, notifier *store.PeerNotifier, sendQueueSize int) *Peer {
-	if sendQueueSize <= 0 {
-		sendQueueSize = defaultSendQueueSize
+// NewPeer creates a new Peer instance and prepares custom logging.
+// Optional sendQueueSize overrides defaultSendQueueSize when positive.
+func NewPeer(metrics *metrics.Metrics, id messages.PeerID, version messages.ProtocolVersion, conn listener.Conn, store *store.Store, notifier *store.PeerNotifier, sendQueueSize ...int) *Peer {
+	qSize := defaultSendQueueSize
+	if len(sendQueueSize) > 0 && sendQueueSize[0] > 0 {
+		qSize = sendQueueSize[0]
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &Peer{
@@ -77,13 +88,13 @@ func NewPeer(metrics *metrics.Metrics, id messages.PeerID, version messages.Prot
 		log:       log.WithField("peer_id", id.String()),
 		id:        id,
 		version:   version,
-		enc:       messages.NewEncoder(version),
+		enc:       messages.NewEncoder(version, conn.MaxMessageSize()),
 		conn:      conn,
 		store:     store,
 		notifier:  notifier,
 		ctx:       ctx,
 		ctxCancel: cancel,
-		sendQueue: make(chan []byte, sendQueueSize),
+		sendQueue: make(chan *[]byte, qSize),
 	}
 
 	return p
@@ -107,7 +118,7 @@ func (p *Peer) Work() {
 			p.log.Errorf(errCloseConn, err)
 		}
 		// The close above unblocks the writer's in-flight write; wait for it
-		// to exit. Anything still queued is discarded.
+		// to exit and return any queued buffers to the pool.
 		p.writerWg.Wait()
 	}()
 
@@ -117,8 +128,13 @@ func (p *Peer) Work() {
 	go hc.StartHealthCheck(ctx)
 	go p.handleHealthcheckEvents(ctx, hc)
 
-	buf := make([]byte, bufferSize)
+	bufPtr := msgBufPool.Get().(*[]byte)
+	defer func() {
+		msgBufPool.Put(bufPtr)
+	}()
+
 	for {
+		buf := (*bufPtr)[:bufferSize]
 		n, err := p.conn.Read(ctx, buf)
 		if err != nil {
 			if !errors.Is(err, net.ErrClosed) {
@@ -145,7 +161,9 @@ func (p *Peer) Work() {
 			continue
 		}
 
-		p.handleMsgType(ctx, msgType, hc, n, msg)
+		if p.handleMsgType(ctx, msgType, hc, msg, bufPtr) {
+			bufPtr = msgBufPool.Get().(*[]byte)
+		}
 	}
 }
 
@@ -153,19 +171,24 @@ func (p *Peer) ID() messages.PeerID {
 	return p.id
 }
 
+// Authenticated reports whether the peer presented a valid token bound to its keys with a proof.
+func (p *Peer) Authenticated() bool {
+	return p.authenticated
+}
+
 // Version returns the protocol version selected for this connection
 func (p *Peer) Version() messages.ProtocolVersion {
 	return p.version
 }
 
-func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *healthcheck.Sender, n int, msg []byte) {
+func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *healthcheck.Sender, msg []byte, bufPtr *[]byte) bool {
 	switch msgType {
 	case messages.MsgTypeHealthCheck:
 		hc.OnHCResponse()
 	case messages.MsgTypeTransport:
-		p.metrics.AddBytesRecv(int64(n))
+		p.metrics.AddBytesRecv(int64(len(msg)))
 		p.recordActivity()
-		p.handleTransportMsg(msg)
+		return p.handleTransportMsg(msg, bufPtr)
 	case messages.MsgTypeClose:
 		p.log.Infof("peer exited gracefully")
 		if err := p.conn.Close(); err != nil {
@@ -178,6 +201,7 @@ func (p *Peer) handleMsgType(ctx context.Context, msgType messages.MsgType, hc *
 	default:
 		p.log.Tracef("drop %s message: not allowed after authentication", msgType)
 	}
+	return false
 }
 
 // Write writes data to the connection
@@ -187,45 +211,26 @@ func (p *Peer) Write(ctx context.Context, b []byte) (int, error) {
 	return p.conn.Write(ctx, b)
 }
 
-// EnqueueTransport queues a transport message for asynchronous delivery by the
-// peer's writer goroutine. The bytes are copied because the caller reuses its
-// read buffer. It never blocks: when the queue is full the message is dropped
-// and counted instead of stalling the sender's read loop.
+// EnqueueTransport queues a copy of msg for asynchronous delivery by the peer's
+// writer goroutine. It never blocks: when the queue is full the oldest queued
+// message is dropped and counted instead of stalling the sender's read loop.
 func (p *Peer) EnqueueTransport(msg []byte) {
-	buf := make([]byte, len(msg))
-	copy(buf, msg)
-
-	select {
-	case p.sendQueue <- buf:
-	default:
-		p.droppedPackets.Add(1)
-		p.metrics.RecordDroppedTransportPacket()
-		p.log.Debugf("send queue full, dropping transport packet")
+	bufPtr := msgBufPool.Get().(*[]byte)
+	buf := (*bufPtr)[:cap(*bufPtr)]
+	if len(msg) > cap(buf) {
+		buf = make([]byte, len(msg))
+	} else {
+		buf = buf[:len(msg)]
 	}
+	copy(buf, msg)
+	*bufPtr = buf
+	p.enqueueTransport(bufPtr)
 }
 
-// writeLoop drains sendQueue with synchronous writes until the peer is closed
-// or a write fails. It is the only goroutine writing transport messages, so a
-// slow peer backs up its own queue instead of stalling other peers' read loops.
+// writeLoop drains sendQueue with synchronous writes until the peer is closed.
 func (p *Peer) writeLoop() {
 	defer p.writerWg.Done()
-
-	for {
-		select {
-		case <-p.ctx.Done():
-			return
-		case msg := <-p.sendQueue:
-			n, err := p.Write(p.ctx, msg)
-			if err != nil {
-				p.log.Errorf("failed to write transport message: %s", err)
-				// Break the connection so the read loop tears the peer down
-				// instead of leaving queued messages undeliverable.
-				_ = p.conn.Close()
-				return
-			}
-			p.metrics.AddBytesSent(int64(n))
-		}
-	}
+	p.sendLoop(p.ctx)
 }
 
 // recordActivity reports peer activity at most once per activitySampleInterval.
@@ -273,11 +278,8 @@ func (p *Peer) CloseGracefully(ctx context.Context) {
 }
 
 func (p *Peer) Close() {
-	p.connMu.Lock()
-	defer p.connMu.Unlock()
-
 	p.ctxCancel()
-	if err := p.conn.Close(); err != nil {
+	if err := p.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		p.log.Errorf(errCloseConn, err)
 	}
 }
@@ -296,15 +298,23 @@ func (p *Peer) writeWithTimeout(ctx context.Context, buf []byte) error {
 }
 
 func (p *Peer) handleHealthcheckEvents(ctx context.Context, hc *healthcheck.Sender) {
+	healthCheck := hc.HealthCheck
 	for {
 		select {
-		case <-hc.HealthCheck:
-			_, err := p.Write(ctx, p.enc.Healthcheck())
-			if err != nil {
+		case _, ok := <-healthCheck:
+			if !ok {
+				healthCheck = nil
+				continue
+			}
+			if _, err := p.Write(ctx, p.enc.Healthcheck()); err != nil {
 				p.log.Errorf("failed to send healthcheck message: %s", err)
+				p.Close()
 				return
 			}
-		case <-hc.Timeout:
+		case _, ok := <-hc.Timeout:
+			if !ok {
+				return
+			}
 			p.log.Errorf("peer healthcheck timeout")
 			err := p.conn.Close()
 			if err != nil {
@@ -318,29 +328,29 @@ func (p *Peer) handleHealthcheckEvents(ctx context.Context, hc *healthcheck.Send
 	}
 }
 
-func (p *Peer) handleTransportMsg(msg []byte) {
+func (p *Peer) handleTransportMsg(msg []byte, bufPtr *[]byte) bool {
 	peerID, err := messages.UnmarshalTransportID(msg)
 	if err != nil {
 		p.log.Errorf("failed to unmarshal transport message: %s", err)
-		return
+		return false
 	}
 
 	item, ok := p.store.PeerForRouting(*peerID)
 	if !ok {
 		p.log.Debugf("peer not found: %s", peerID)
-		return
+		return false
 	}
 	dp := item.(*Peer)
 
 	err = messages.UpdateTransportMsg(msg, dp.version, p.id)
 	if err != nil {
 		p.log.Errorf("failed to update transport message: %s", err)
-		return
+		return false
 	}
 
-	// Hand the packet to the destination peer's send queue. This never blocks
-	// the read loop: a full queue drops the packet and counts it.
-	dp.EnqueueTransport(msg)
+	*bufPtr = msg
+	dp.enqueueTransport(bufPtr)
+	return true
 }
 
 func (p *Peer) handleSubscribePeerState(msg []byte) {
@@ -378,13 +388,13 @@ func (p *Peer) handleUnsubscribePeerState(msg []byte) {
 func (p *Peer) sendPeersOnline(peers []messages.PeerID) {
 	msgs, err := p.enc.PeersOnline(peers)
 	if err != nil {
-		p.log.Errorf("failed to marshal peer location message: %s", err)
+		p.log.Errorf("failed to marshal peers online message: %s", err)
 		return
 	}
 
 	for n, msg := range msgs {
 		if _, err := p.Write(p.ctx, msg); err != nil {
-			p.log.Errorf("failed to write %d. peers offline message: %s", n, err)
+			p.log.Errorf("failed to write %d. peers online message: %s", n, err)
 		}
 	}
 }
@@ -395,13 +405,69 @@ func (p *Peer) sendPeersWentOffline(peers []messages.PeerID) {
 
 	msgs, err := p.enc.PeersWentOffline(peers)
 	if err != nil {
-		p.log.Errorf("failed to marshal peer location message: %s", err)
+		p.log.Errorf("failed to marshal peers went offline message: %s", err)
 		return
 	}
 
 	for n, msg := range msgs {
 		if _, err := p.Write(p.ctx, msg); err != nil {
-			p.log.Errorf("failed to write %d. peers offline message: %s", n, err)
+			p.log.Errorf("failed to write %d. peers went offline message: %s", n, err)
+		}
+	}
+}
+
+func (p *Peer) enqueueTransport(bufPtr *[]byte) {
+	for {
+		select {
+		case p.sendQueue <- bufPtr:
+			return
+		default:
+		}
+		p.dropOldestQueued()
+	}
+}
+
+func (p *Peer) dropOldestQueued() {
+	select {
+	case oldest := <-p.sendQueue:
+		msgBufPool.Put(oldest)
+		p.droppedPackets.Add(1)
+		p.metrics.RecordDroppedTransportPacket()
+		p.log.Tracef("drop the oldest queued transport message: send queue is full")
+	default:
+	}
+}
+
+func (p *Peer) sendLoop(ctx context.Context) {
+	defer p.drainSendQueue()
+
+	for {
+		select {
+		case bufPtr := <-p.sendQueue:
+			n, err := p.Write(ctx, *bufPtr)
+			msgBufPool.Put(bufPtr)
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if err != nil {
+				p.log.Error("failed to write transport message")
+				p.log.Debugf("transport message write error: %s", err)
+				continue
+			}
+			p.metrics.AddBytesSent(int64(n))
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (p *Peer) drainSendQueue() {
+	for {
+		select {
+		case bufPtr := <-p.sendQueue:
+			msgBufPool.Put(bufPtr)
+		default:
+			return
 		}
 	}
 }
