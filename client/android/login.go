@@ -71,6 +71,14 @@ func NewAuth(cfgPath string, mgmURL string, fetcher PolicyFetcher) (*Auth, error
 	}
 	cfg.ApplyMDMPolicy(policy)
 
+	if mgmURL == "" {
+		if migrated, migrateErr := profilemanager.UpdateOldManagementURL(context.Background(), cfg, cfgPath); migrateErr != nil {
+			log.Warnf("management URL migration skipped, continuing with %s: %v", cfg.ManagementURL, migrateErr)
+		} else if migrated != nil {
+			cfg = migrated
+		}
+	}
+
 	return &Auth{
 		ctx:     context.Background(),
 		config:  cfg,

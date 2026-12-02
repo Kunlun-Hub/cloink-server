@@ -351,6 +351,14 @@ func doForegroundLogin(ctx context.Context, cmd *cobra.Command, setupKey string,
 	// the registry/plist directly.
 	config.ApplyMDMPolicy(mdm.NewLoader(nil).Load())
 
+	if managementURL == "" {
+		if migrated, migrateErr := profilemanager.UpdateOldManagementURL(ctx, config, configFilePath); migrateErr != nil {
+			log.Warnf("management URL migration skipped, continuing with %s: %v", config.ManagementURL, migrateErr)
+		} else if migrated != nil {
+			config = migrated
+		}
+	}
+
 	// Mirror runInForegroundMode: recover residual state (DNS, firewall,
 	// ssh config, legacy routing) from a previous unclean shutdown and
 	// enable advanced routing before dialing management.

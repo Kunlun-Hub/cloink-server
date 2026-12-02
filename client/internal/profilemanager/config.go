@@ -50,6 +50,20 @@ const (
 var (
 	DefaultManagementURL = "https://cloink.4w.ink:443"
 	DefaultAdminURL      = "https://cloink.4w.ink:443"
+
+	// MigrateFromManagementURLs is an optional comma-separated list of legacy
+	// management URLs or hostnames injected via
+	// -ldflags "-X github.com/netbirdio/netbird/client/internal/profilemanager.MigrateFromManagementURLs=...".
+	// When set, existing profile configs pointing to any listed source are probed
+	// against DefaultManagementURL and automatically migrated upon a successful
+	// HealthCheck, keeping the peer's WireGuard identity and all other settings.
+	// Empty by default so normal builds never alter existing profiles.
+	MigrateFromManagementURLs = ""
+
+	// managementMigrationProbeTimeout bounds how long UpdateOldManagementURL waits
+	// when probing the candidate target Management URL so an unreachable domain
+	// never stalls startup or connection retries.
+	managementMigrationProbeTimeout = 5 * time.Second
 )
 
 // mgmProber is the subset of management client needed for URL migration probes.
@@ -1388,81 +1402,171 @@ func GetExistingConfig(configPath string) (*Config, error) {
 	return readConfig(configPath, false)
 }
 
-// UpdateOldManagementURL checks whether client can switch to the new Management URL with port 443 and the management domain.
-// If it can switch, then it updates the config and returns a new one. Otherwise, it returns the provided config.
-// The check is performed only for the NetBird's managed version.
-func UpdateOldManagementURL(ctx context.Context, config *Config, configPath string) (*Config, error) {
+// matchesMigrationSource reports whether current matches any entry in rawList,
+// a comma-separated list of URLs (e.g. "https://old.example.com",
+// "https://old.example.com:443") or host[:port] values (e.g. "old.example.com").
+func matchesMigrationSource(current *url.URL, rawList string) bool {
+	if current == nil || strings.TrimSpace(rawList) == "" {
+		return false
+	}
+
+	for _, raw := range strings.Split(rawList, ",") {
+		entry := strings.TrimSpace(raw)
+		if entry == "" {
+			continue
+		}
+
+		if strings.Contains(entry, "://") {
+			candidate, err := parseURL("Migrate From Management URL", entry)
+			if err != nil {
+				log.Warnf("ignoring invalid MigrateFromManagementURLs entry %q: %v", entry, err)
+				continue
+			}
+			if SameServiceURL(current, candidate) {
+				return true
+			}
+			continue
+		}
+
+		trimmed := strings.TrimRight(entry, "/")
+		if host, port, err := net.SplitHostPort(trimmed); err == nil {
+			if strings.EqualFold(current.Hostname(), host) && util.ServiceURLPort(current) == port {
+				return true
+			}
+			continue
+		}
+
+		if strings.EqualFold(current.Hostname(), trimmed) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// migrationTargetURL returns the candidate target Management URL and true if
+// config should be probed and migrated to DefaultManagementURL.
+func migrationTargetURL(config *Config) (*url.URL, bool, error) {
+	if config == nil || config.ManagementURL == nil {
+		return nil, false, nil
+	}
+
+	// Never overwrite a ManagementURL that is actively enforced by MDM policy.
+	if config.Policy().HasKey(mdm.KeyManagementURL) {
+		return nil, false, nil
+	}
+
 	defaultManagementURL, err := parseURL("Management URL", DefaultManagementURL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+
+	if SameServiceURL(config.ManagementURL, defaultManagementURL) {
+		return nil, false, nil
+	}
+
+	if matchesMigrationSource(config.ManagementURL, MigrateFromManagementURLs) {
+		return defaultManagementURL, true, nil
 	}
 
 	parsedOldDefaultManagementURL, err := parseURL("Management URL", oldDefaultManagementURL)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	if config.ManagementURL.Hostname() != defaultManagementURL.Hostname() &&
-		config.ManagementURL.Hostname() != parsedOldDefaultManagementURL.Hostname() {
-		// only do the check for the NetBird's managed version
-		return config, nil
+	if !strings.EqualFold(config.ManagementURL.Scheme, "https") {
+		// Upstream legacy check only applies to hosted HTTPS endpoints.
+		return nil, false, nil
 	}
 
-	var mgmTlsEnabled bool
-	if config.ManagementURL.Scheme == "https" {
-		mgmTlsEnabled = true
+	if strings.EqualFold(config.ManagementURL.Hostname(), parsedOldDefaultManagementURL.Hostname()) {
+		return defaultManagementURL, true, nil
 	}
 
-	if !mgmTlsEnabled {
-		// only do the check for HTTPs scheme (the hosted version of the Management service is always HTTPs)
-		return config, nil
+	if strings.EqualFold(config.ManagementURL.Hostname(), defaultManagementURL.Hostname()) &&
+		config.ManagementURL.Port() == managementLegacyPortString {
+		return defaultManagementURL, true, nil
 	}
 
-	if config.ManagementURL.Port() != managementLegacyPortString &&
-		config.ManagementURL.Hostname() == defaultManagementURL.Hostname() {
-		return config, nil
-	}
+	return nil, false, nil
+}
 
-	newURL, err := parseURL("Management URL", fmt.Sprintf("%s://%s", config.ManagementURL.Scheme, net.JoinHostPort(defaultManagementURL.Hostname(), "443")))
+// NeedsManagementURLMigration reports whether config currently points to a
+// legacy or configured migration-source Management URL that should be probed
+// against DefaultManagementURL. Pure in-memory check with no disk or network I/O.
+func NeedsManagementURLMigration(config *Config) bool {
+	_, ok, err := migrationTargetURL(config)
+	return err == nil && ok
+}
+
+// UpdateOldManagementURL checks whether the client can switch from a legacy or
+// configured migration-source Management URL (MigrateFromManagementURLs) to
+// DefaultManagementURL. It probes the target Management server via HealthCheck
+// before persisting the updated URL; if the probe or write fails, it returns
+// the original config unchanged alongside the error so callers fall back
+// seamlessly without losing connectivity.
+func UpdateOldManagementURL(ctx context.Context, config *Config, configPath string) (*Config, error) {
+	newURL, shouldMigrate, err := migrationTargetURL(config)
 	if err != nil {
-		return nil, err
+		return config, err
 	}
-	// here we check whether we could switch from the legacy 33073 port to the new 443
-	log.Infof("attempting to switch from the legacy Management URL %s to the new one %s",
+	if !shouldMigrate {
+		return config, nil
+	}
+
+	log.Infof("attempting to migrate Management URL from %s to %s",
 		config.ManagementURL.String(), newURL.String())
+
 	key, err := wgtypes.ParseKey(config.PrivateKey)
 	if err != nil {
-		log.Infof("couldn't switch to the new Management %s", newURL.String())
+		log.Warnf("couldn't migrate Management URL to %s (invalid private key), keeping %s: %v",
+			newURL.String(), config.ManagementURL.String(), err)
 		return config, err
 	}
 
-	client, err := newMgmProber(ctx, newURL.Host, key, mgmTlsEnabled)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, managementMigrationProbeTimeout)
+	defer cancel()
+
+	mgmTlsEnabled := strings.EqualFold(newURL.Scheme, "https")
+	client, err := newMgmProber(probeCtx, newURL.Host, key, mgmTlsEnabled)
 	if err != nil {
-		log.Infof("couldn't switch to the new Management %s", newURL.String())
+		log.Warnf("couldn't reach new Management URL %s, keeping %s: %v",
+			newURL.String(), config.ManagementURL.String(), err)
 		return config, err
 	}
 	defer func() {
-		if err := client.Close(); err != nil {
-			log.Warnf("failed to close the Management service client %v", err)
+		if closeErr := client.Close(); closeErr != nil {
+			log.Warnf("failed to close the Management service client %v", closeErr)
 		}
 	}()
 
-	// gRPC check
+	// gRPC HealthCheck probe before persisting the new URL
 	if err = client.HealthCheck(); err != nil {
-		log.Infof("couldn't switch to the new Management %s", newURL.String())
-		return nil, err
+		log.Warnf("health check failed for new Management URL %s, keeping %s: %v",
+			newURL.String(), config.ManagementURL.String(), err)
+		return config, err
 	}
 
-	// everything is alright => update the config
+	// Probe succeeded => persist the new ManagementURL while preserving keys and settings
 	newConfig, err := UpdateConfig(ConfigInput{
 		ManagementURL: newURL.String(),
 		ConfigPath:    configPath,
 	})
 	if err != nil {
-		log.Infof("couldn't switch to the new Management %s", newURL.String())
-		return config, fmt.Errorf("failed updating config file: %v", err)
+		log.Warnf("failed to persist migrated Management URL %s, keeping %s: %v",
+			newURL.String(), config.ManagementURL.String(), err)
+		return config, fmt.Errorf("failed updating config file: %w", err)
 	}
-	log.Infof("successfully switched to the new Management URL: %s", newURL.String())
+
+	// Preserve any non-ManagementURL runtime MDM overlays on the returned config.
+	if !config.Policy().IsEmpty() {
+		newConfig.ApplyMDMPolicy(config.Policy())
+	}
+
+	log.Infof("successfully migrated Management URL to %s", newURL.String())
 
 	return newConfig, nil
 }

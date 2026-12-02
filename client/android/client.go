@@ -188,8 +188,6 @@ func (c *Client) Run(platformFiles PlatformFiles, urlOpener URLOpener, isAndroid
 		return err
 	}
 	c.applyMDMOverlay(cfg)
-	c.recorder.UpdateManagementAddress(cfg.ManagementURL.String())
-	c.recorder.UpdateRosenpass(cfg.RosenpassEnabled, cfg.RosenpassPermissive)
 
 	var ctx context.Context
 	//nolint
@@ -201,6 +199,15 @@ func (c *Client) Run(platformFiles PlatformFiles, urlOpener URLOpener, isAndroid
 	ctx, c.ctxCancel = context.WithCancel(ctxWithValues)
 	defer c.ctxCancel()
 	c.ctxCancelLock.Unlock()
+
+	if migrated, migrateErr := profilemanager.UpdateOldManagementURL(ctx, cfg, cfgFile); migrateErr != nil {
+		log.Warnf("management URL migration skipped, continuing with %s: %v", cfg.ManagementURL, migrateErr)
+	} else if migrated != nil {
+		cfg = migrated
+	}
+
+	c.recorder.UpdateManagementAddress(cfg.ManagementURL.String())
+	c.recorder.UpdateRosenpass(cfg.RosenpassEnabled, cfg.RosenpassPermissive)
 
 	auth := NewAuthWithConfig(ctx, cfg, cfgFile)
 	c.setActiveAuth(auth)
@@ -261,8 +268,6 @@ func (c *Client) RunWithoutLogin(platformFiles PlatformFiles, dns *DNSList, dnsR
 		return err
 	}
 	c.applyMDMOverlay(cfg)
-	c.recorder.UpdateManagementAddress(cfg.ManagementURL.String())
-	c.recorder.UpdateRosenpass(cfg.RosenpassEnabled, cfg.RosenpassPermissive)
 
 	var ctx context.Context
 	//nolint
@@ -271,6 +276,15 @@ func (c *Client) RunWithoutLogin(platformFiles PlatformFiles, dns *DNSList, dnsR
 	ctx, c.ctxCancel = context.WithCancel(ctxWithValues)
 	defer c.ctxCancel()
 	c.ctxCancelLock.Unlock()
+
+	if migrated, migrateErr := profilemanager.UpdateOldManagementURL(ctx, cfg, cfgFile); migrateErr != nil {
+		log.Warnf("management URL migration skipped, continuing with %s: %v", cfg.ManagementURL, migrateErr)
+	} else if migrated != nil {
+		cfg = migrated
+	}
+
+	c.recorder.UpdateManagementAddress(cfg.ManagementURL.String())
+	c.recorder.UpdateRosenpass(cfg.RosenpassEnabled, cfg.RosenpassPermissive)
 
 	// todo do not throw error in case of cancelled context
 	ctx = internal.CtxInitState(ctx)

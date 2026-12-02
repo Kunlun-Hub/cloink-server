@@ -229,7 +229,13 @@ func runInForegroundMode(ctx context.Context, cmd *cobra.Command, activeProf *pr
 	// other managed key actually takes effect on this run.
 	config.ApplyMDMPolicy(mdm.NewLoader(nil).Load())
 
-	_, _ = profilemanager.UpdateOldManagementURL(ctx, config, configFilePath)
+	if managementURL == "" {
+		if migrated, migrateErr := profilemanager.UpdateOldManagementURL(ctx, config, configFilePath); migrateErr != nil {
+			log.Warnf("management URL migration skipped, continuing with %s: %v", config.ManagementURL, migrateErr)
+		} else if migrated != nil {
+			config = migrated
+		}
+	}
 
 	// Restore residual state left by a previous run that did not shut down
 	// cleanly, mirroring what the daemon does before connecting: it recovers

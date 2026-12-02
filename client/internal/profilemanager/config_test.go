@@ -18,10 +18,12 @@ import (
 	"github.com/netbirdio/netbird/util"
 )
 
-type mockMgmProber struct{}
+type mockMgmProber struct {
+	healthErr error
+}
 
 func (m *mockMgmProber) HealthCheck() error {
-	return nil
+	return m.healthErr
 }
 
 func (m *mockMgmProber) Close() error { return nil }
@@ -491,4 +493,203 @@ func TestUpdateOldManagementURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUpdateOldManagementURL_ConfiguredDomainMigration(t *testing.T) {
+	origDefault := DefaultManagementURL
+	origMigrate := MigrateFromManagementURLs
+	origProber := newMgmProber
+	t.Cleanup(func() {
+		DefaultManagementURL = origDefault
+		MigrateFromManagementURLs = origMigrate
+		newMgmProber = origProber
+	})
+
+	t.Run("migrates configured old domain and preserves identity and settings", func(t *testing.T) {
+		DefaultManagementURL = "https://vpn.ztoky.cn"
+		MigrateFromManagementURLs = "https://cloink.4w.ink"
+
+		var probedAddr string
+		var probedTLS bool
+		probeCalls := 0
+		newMgmProber = func(_ context.Context, addr string, _ wgtypes.Key, tlsEnabled bool) (mgmProber, error) {
+			probeCalls++
+			probedAddr = addr
+			probedTLS = tlsEnabled
+			return &mockMgmProber{}, nil
+		}
+
+		configPath := filepath.Join(t.TempDir(), "default.json")
+		psk := "keep-this-psk"
+		origCfg, err := UpdateOrCreateConfig(ConfigInput{
+			ManagementURL: "https://cloink.4w.ink:443",
+			ConfigPath:    configPath,
+			PreSharedKey:  &psk,
+			Name:          "work-profile",
+		})
+		require.NoError(t, err)
+		require.True(t, NeedsManagementURLMigration(origCfg))
+
+		migrated, err := UpdateOldManagementURL(context.Background(), origCfg, configPath)
+		require.NoError(t, err)
+		require.Equal(t, 1, probeCalls)
+		require.Equal(t, "vpn.ztoky.cn:443", probedAddr)
+		require.True(t, probedTLS)
+		require.Equal(t, "https://vpn.ztoky.cn:443", migrated.ManagementURL.String())
+		require.Equal(t, origCfg.PrivateKey, migrated.PrivateKey, "WireGuard private key must be preserved")
+		require.Equal(t, origCfg.AuthKey, migrated.AuthKey, "AuthKey must be preserved")
+		require.Equal(t, psk, migrated.PreSharedKey, "PreSharedKey must be preserved")
+		require.Equal(t, "work-profile", migrated.Name, "profile name must be preserved")
+
+		// Verify persisted on disk and second call is a zero-probe no-op.
+		reloaded, err := GetExistingConfig(configPath)
+		require.NoError(t, err)
+		require.Equal(t, "https://vpn.ztoky.cn:443", reloaded.ManagementURL.String())
+		require.Equal(t, origCfg.PrivateKey, reloaded.PrivateKey)
+		require.False(t, NeedsManagementURLMigration(reloaded))
+
+		again, err := UpdateOldManagementURL(context.Background(), reloaded, configPath)
+		require.NoError(t, err)
+		require.Equal(t, 1, probeCalls, "already-migrated config must not trigger another probe")
+		require.Equal(t, "https://vpn.ztoky.cn:443", again.ManagementURL.String())
+	})
+
+	t.Run("supports comma-separated list, bare hostnames, and host:port entries", func(t *testing.T) {
+		DefaultManagementURL = "https://vpn.ztoky.cn"
+		MigrateFromManagementURLs = " old1.example.com , https://cloink.4w.ink , legacy.local:8443 "
+
+		cases := []struct {
+			name        string
+			storedURL   string
+			shouldMatch bool
+		}{
+			{"bare hostname case-insensitive", "https://OLD1.EXAMPLE.COM:443", true},
+			{"full URL default port", "https://cloink.4w.ink:443", true},
+			{"explicit host:port match", "https://legacy.local:8443", true},
+			{"explicit host:port mismatch", "https://legacy.local:9443", false},
+			{"unrelated custom server", "https://custom.corp.internal:443", false},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				probeCalls := 0
+				newMgmProber = func(_ context.Context, _ string, _ wgtypes.Key, _ bool) (mgmProber, error) {
+					probeCalls++
+					return &mockMgmProber{}, nil
+				}
+
+				configPath := filepath.Join(t.TempDir(), "default.json")
+				cfg, err := UpdateOrCreateConfig(ConfigInput{
+					ManagementURL: tc.storedURL,
+					ConfigPath:    configPath,
+				})
+				require.NoError(t, err)
+				require.Equal(t, tc.shouldMatch, NeedsManagementURLMigration(cfg))
+
+				res, err := UpdateOldManagementURL(context.Background(), cfg, configPath)
+				require.NoError(t, err)
+				if tc.shouldMatch {
+					require.Equal(t, 1, probeCalls)
+					require.Equal(t, "https://vpn.ztoky.cn:443", res.ManagementURL.String())
+				} else {
+					require.Equal(t, 0, probeCalls)
+					require.Equal(t, tc.storedURL, res.ManagementURL.String())
+				}
+			})
+		}
+	})
+
+	t.Run("falls back to original config without touching disk when health check fails", func(t *testing.T) {
+		DefaultManagementURL = "https://vpn.ztoky.cn"
+		MigrateFromManagementURLs = "https://cloink.4w.ink"
+		newMgmProber = func(_ context.Context, _ string, _ wgtypes.Key, _ bool) (mgmProber, error) {
+			return &mockMgmProber{healthErr: errors.New("connection refused")}, nil
+		}
+
+		configPath := filepath.Join(t.TempDir(), "default.json")
+		origCfg, err := UpdateOrCreateConfig(ConfigInput{
+			ManagementURL: "https://cloink.4w.ink:443",
+			ConfigPath:    configPath,
+		})
+		require.NoError(t, err)
+		beforeBytes, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+
+		res, err := UpdateOldManagementURL(context.Background(), origCfg, configPath)
+		require.Error(t, err)
+		require.NotNil(t, res, "fallback must return original non-nil config")
+		require.Equal(t, "https://cloink.4w.ink:443", res.ManagementURL.String())
+
+		afterBytes, err := os.ReadFile(configPath)
+		require.NoError(t, err)
+		require.Equal(t, string(beforeBytes), string(afterBytes), "failed probe must not modify config on disk")
+	})
+
+	t.Run("skips migration when MDM enforces ManagementURL and preserves non-URL MDM policy", func(t *testing.T) {
+		DefaultManagementURL = "https://vpn.ztoky.cn"
+		MigrateFromManagementURLs = "https://cloink.4w.ink"
+
+		probeCalls := 0
+		newMgmProber = func(_ context.Context, _ string, _ wgtypes.Key, _ bool) (mgmProber, error) {
+			probeCalls++
+			return &mockMgmProber{}, nil
+		}
+
+		// Case 1: MDM enforces ManagementURL -> must not probe or overwrite
+		configPath1 := filepath.Join(t.TempDir(), "mdm-url.json")
+		cfg1, err := UpdateOrCreateConfig(ConfigInput{
+			ManagementURL: "https://cloink.4w.ink:443",
+			ConfigPath:    configPath1,
+		})
+		require.NoError(t, err)
+		cfg1.ApplyMDMPolicy(mdm.NewPolicy(map[string]any{
+			mdm.KeyManagementURL: "https://cloink.4w.ink:443",
+		}))
+		require.False(t, NeedsManagementURLMigration(cfg1))
+		res1, err := UpdateOldManagementURL(context.Background(), cfg1, configPath1)
+		require.NoError(t, err)
+		require.Equal(t, 0, probeCalls)
+		require.Equal(t, "https://cloink.4w.ink:443", res1.ManagementURL.String())
+
+		// Case 2: MDM enforces another key (not ManagementURL) -> migrates and preserves policy
+		configPath2 := filepath.Join(t.TempDir(), "mdm-other.json")
+		cfg2, err := UpdateOrCreateConfig(ConfigInput{
+			ManagementURL: "https://cloink.4w.ink:443",
+			ConfigPath:    configPath2,
+		})
+		require.NoError(t, err)
+		cfg2.ApplyMDMPolicy(mdm.NewPolicy(map[string]any{
+			mdm.KeyDisableProfiles: true,
+		}))
+		res2, err := UpdateOldManagementURL(context.Background(), cfg2, configPath2)
+		require.NoError(t, err)
+		require.Equal(t, 1, probeCalls)
+		require.Equal(t, "https://vpn.ztoky.cn:443", res2.ManagementURL.String())
+		disabled, ok := res2.Policy().GetBool(mdm.KeyDisableProfiles)
+		require.True(t, ok && disabled, "non-URL MDM policy must survive migration")
+	})
+
+	t.Run("does not migrate when MigrateFromManagementURLs is empty", func(t *testing.T) {
+		DefaultManagementURL = "https://vpn.ztoky.cn"
+		MigrateFromManagementURLs = ""
+
+		probeCalls := 0
+		newMgmProber = func(_ context.Context, _ string, _ wgtypes.Key, _ bool) (mgmProber, error) {
+			probeCalls++
+			return &mockMgmProber{}, nil
+		}
+
+		configPath := filepath.Join(t.TempDir(), "default.json")
+		cfg, err := UpdateOrCreateConfig(ConfigInput{
+			ManagementURL: "https://cloink.4w.ink:443",
+			ConfigPath:    configPath,
+		})
+		require.NoError(t, err)
+		require.False(t, NeedsManagementURLMigration(cfg))
+
+		res, err := UpdateOldManagementURL(context.Background(), cfg, configPath)
+		require.NoError(t, err)
+		require.Equal(t, 0, probeCalls)
+		require.Equal(t, "https://cloink.4w.ink:443", res.ManagementURL.String())
+	})
 }

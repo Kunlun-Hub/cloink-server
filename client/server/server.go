@@ -350,6 +350,9 @@ func (s *Server) Start() error {
 
 		return err
 	}
+	if existingConfig {
+		config = s.migrateManagementURLIfNeeded(ctx, activeProf, config)
+	}
 	s.config = config
 
 	s.statusRecorder.UpdateManagementAddress(config.ManagementURL.String())
@@ -433,6 +436,18 @@ func (s *Server) connectWithRetryRuns(ctx context.Context, profileConfig *profil
 	}()
 
 	runOperation := func() error {
+		if profilemanager.NeedsManagementURLMigration(profileConfig) && s.profileManager != nil {
+			if activeProf, profErr := s.profileManager.GetActiveProfileState(); profErr == nil {
+				if migrated := s.migrateManagementURLIfNeeded(ctx, activeProf, profileConfig); migrated != profileConfig {
+					profileConfig = migrated
+					s.mutex.Lock()
+					s.config = migrated
+					s.mutex.Unlock()
+					statusRecorder.UpdateManagementAddress(migrated.ManagementURL.String())
+				}
+			}
+		}
+
 		err := s.connect(ctx, profileConfig, statusRecorder, runningChan)
 		if err != nil {
 			// PermissionDenied means the daemon transitioned to NeedsLogin
@@ -771,6 +786,9 @@ func (s *Server) Login(callerCtx context.Context, msg *proto.LoginRequest) (*pro
 	if err != nil {
 		log.Errorf("failed to get active profile config: %v", err)
 		return nil, fmt.Errorf("failed to get active profile config: %w", err)
+	}
+	if msg.ManagementUrl == "" {
+		config = s.migrateManagementURLIfNeeded(ctx, activeProf, config)
 	}
 	s.mutex.Lock()
 	s.config = config
@@ -1248,6 +1266,7 @@ func (s *Server) Up(callerCtx context.Context, msg *proto.UpRequest) (*proto.UpR
 		log.Errorf("failed to get active profile config: %v", err)
 		return nil, fmt.Errorf("failed to get active profile config: %w", err)
 	}
+	config = s.migrateManagementURLIfNeeded(ctx, activeProf, config)
 	s.config = config
 
 	s.statusRecorder.UpdateManagementAddress(s.config.ManagementURL.String())
@@ -1720,6 +1739,28 @@ func (s *Server) getConfig(activeProf *profilemanager.ActiveProfileState) (*prof
 	config.ApplyMDMPolicy(s.mdmLoader.Load())
 
 	return config, configExisted, nil
+}
+
+// migrateManagementURLIfNeeded checks whether the active profile's stored
+// ManagementURL matches a legacy or build-configured migration source
+// (profilemanager.MigrateFromManagementURLs), probes DefaultManagementURL, and
+// persists the migrated URL on success. Any probe or write error is logged and
+// ignored so the daemon falls back to the existing ManagementURL seamlessly.
+func (s *Server) migrateManagementURLIfNeeded(ctx context.Context, activeProf *profilemanager.ActiveProfileState, config *profilemanager.Config) *profilemanager.Config {
+	if !profilemanager.NeedsManagementURLMigration(config) {
+		return config
+	}
+	cfgPath, err := s.profileManager.ActiveProfilePath(activeProf)
+	if err != nil {
+		log.Warnf("skip management URL migration: resolve active profile path: %v", err)
+		return config
+	}
+	migrated, err := profilemanager.UpdateOldManagementURL(ctx, config, cfgPath)
+	if err != nil {
+		log.Warnf("management URL migration skipped, continuing with %s: %v", config.ManagementURL, err)
+		return config
+	}
+	return migrated
 }
 
 // validateProfileLogout gates a profile-addressed logout. Deregistering the
