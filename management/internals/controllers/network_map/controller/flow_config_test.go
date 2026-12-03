@@ -69,7 +69,7 @@ func TestSendUpdatesFromDataPreservesSelfHostedFlow(t *testing.T) {
 					Groups:         map[string]*nmdata.Group{"group-1": {ID: "group-1", Name: "All", Peers: []string{peer.ID}}},
 					ValidatedPeers: map[string]struct{}{peer.ID: {}},
 				}
-				require.NoError(t, controller.sendUpdatesFromData(ctx, "account-1", data, []*nmdata.Peer{peer}, nil))
+				require.NoError(t, controller.sendUpdatesFromData(ctx, "account-1", data, []*nmdata.Peer{peer}, types.UpdateReason{}))
 				select {
 				case message := <-updates:
 					flow := message.Update.GetNetbirdConfig().GetFlow()
