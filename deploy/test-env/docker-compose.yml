@@ -1,0 +1,155 @@
+# Cloink 测试环境编排文件.
+#
+# 拓扑: traefik (8443/tcp, DNS-01) -> dashboard + netbird-server
+# 内部服务只监听容器网络, 宿主机只暴露 HTTPS 端口和 STUN/udp.
+# 所有可变配置来自同目录的 .env; 生成的 config.yaml/dashboard.env/
+# traefik/dynamic.yml 由 ./render.sh 写入, 不要手工编辑.
+
+x-default: &default
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "50m"
+      max-file: "3"
+
+services:
+  traefik:
+    <<: *default
+    image: traefik:${TRAEFIK_TAG:-v3.7.18}
+    container_name: cloink-traefik
+    command:
+      - "--configFile=/etc/traefik/traefik.yml"
+      # DNS-01: 不依赖 80/443, provider 与凭据全部来自 .env.
+      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL}"
+      - "--certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json"
+      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.provider=${ACME_DNS_PROVIDER:-cloudflare}"
+      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.resolvers=${ACME_DNS_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}"
+      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.delayBeforeCheck=${ACME_DNS_DELAY:-0}"
+      # 长连接 gRPC/WebSocket 不因代理超时断开 (与 getting-started.sh 一致).
+      - "--serverstransport.forwardingtimeouts.responseheadertimeout=0s"
+      - "--serverstransport.forwardingtimeouts.idleconntimeout=0s"
+    environment:
+      # Cloudflare (ACME_DNS_PROVIDER=cloudflare)
+      CF_API_EMAIL: ${CF_API_EMAIL:-}
+      CF_DNS_API_TOKEN: ${CF_DNS_API_TOKEN:-}
+      # 阿里云 (ACME_DNS_PROVIDER=alidns)
+      ALICLOUD_ACCESS_KEY: ${ALICLOUD_ACCESS_KEY:-}
+      ALICLOUD_SECRET_KEY: ${ALICLOUD_SECRET_KEY:-}
+      ALICLOUD_REGION_ID: ${ALICLOUD_REGION_ID:-}
+      # 腾讯云 (ACME_DNS_PROVIDER=tencentcloud)
+      TENCENTCLOUD_SECRET_ID: ${TENCENTCLOUD_SECRET_ID:-}
+      TENCENTCLOUD_SECRET_KEY: ${TENCENTCLOUD_SECRET_KEY:-}
+      TENCENTCLOUD_REGION: ${TENCENTCLOUD_REGION:-}
+    ports:
+      - "${PUBLIC_PORT:-8443}:8443"
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - traefik-acme:/acme
+    networks:
+      - netbird
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ping || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  dashboard:
+    <<: *default
+    image: ohoimager/cloink-new-dashboard:${DASHBOARD_TAG:-test}
+    container_name: cloink-dashboard
+    env_file:
+      - ./dashboard.env
+    volumes:
+      - dashboard-letsencrypt:/etc/letsencrypt
+    networks:
+      - netbird
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:80/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  netbird-server:
+    <<: *default
+    image: ohoimager/cloink-new-server:${SERVER_TAG:-test}
+    container_name: cloink-server
+    command: ["--config", "/etc/netbird/config.yaml"]
+    ports:
+      - "${STUN_PORT:-3478}:${STUN_PORT:-3478}/udp"
+    volumes:
+      - netbird-data:/var/lib/netbird
+      - ./config.yaml:/etc/netbird/config.yaml:ro
+    networks:
+      - netbird
+    healthcheck:
+      # 镜像只有 bash, 用 /dev/tcp 探活管理 HTTP (80) 与健康检查 (9000).
+      test: ["CMD-SHELL", "timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/80' && timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000'"]
+      interval: 15s
+      timeout: 8s
+      retries: 12
+      start_period: 60s
+
+  # 可选: 身份感知反向代理. 通过 `docker compose --profile proxy up -d` 启用,
+  # 需要 .env 中提供有效的 PROXY_TOKEN (由 netbird-server admin token create 生成).
+  proxy:
+    <<: *default
+    profiles: ["proxy"]
+    image: ${PROXY_IMAGE:-netbirdio/reverse-proxy}:${PROXY_TAG:-latest}
+    container_name: cloink-proxy
+    ports:
+      - "51820:51820/udp"
+    environment:
+      NB_PROXY_DEBUG_LOGS: "false"
+      NB_PROXY_MANAGEMENT_ADDRESS: "http://netbird-server:80"
+      NB_PROXY_ALLOW_INSECURE: "true"
+      NB_PROXY_DOMAIN: ${DOMAIN}
+      NB_PROXY_ADDRESS: ":8443"
+      NB_PROXY_TOKEN: ${PROXY_TOKEN:-}
+      NB_PROXY_CERTIFICATE_DIRECTORY: /certs
+      NB_PROXY_ACME_CERTIFICATES: "true"
+      NB_PROXY_ACME_CHALLENGE_TYPE: ${PROXY_ACME_CHALLENGE_TYPE:-tls-alpn-01}
+      NB_PROXY_FORWARDED_PROTO: https
+    volumes:
+      - proxy-certs:/certs
+    depends_on:
+      netbird-server:
+        condition: service_started
+    networks:
+      - netbird
+
+  # 可选: CrowdSec LAPI/AppSec. 仅拉起引擎; 要让 Traefik 调用它还需启用
+  # crowdsec-bouncer 插件与对应中间件 (见 README).
+  crowdsec:
+    <<: *default
+    profiles: ["crowdsec"]
+    image: ${CROWDSEC_IMAGE:-crowdsecurity/crowdsec:v1.8.1}
+    container_name: cloink-crowdsec
+    environment:
+      COLLECTIONS: "crowdsecurity/linux crowdsecurity/appsec-virtual-patching crowdsecurity/appsec-generic-rules"
+    volumes:
+      - crowdsec-config:/etc/crowdsec
+      - crowdsec-data:/var/lib/crowdsec/data
+    networks:
+      - netbird
+    healthcheck:
+      test: ["CMD", "cscli", "lapi", "status"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  netbird-data:
+  traefik-acme:
+  dashboard-letsencrypt:
+  proxy-certs:
+  crowdsec-config:
+  crowdsec-data:
+
+networks:
+  netbird:
+    driver: bridge

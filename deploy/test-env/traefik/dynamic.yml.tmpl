@@ -1,0 +1,68 @@
+# Traefik 动态配置模板. ./render.sh 会把域名占位符替换为 .env 中的 DOMAIN,
+# 输出到同目录的 dynamic.yml (已被 .gitignore 忽略).
+#
+# 路由优先级:
+#   dashboard  1    -> 兜底 "/"
+#   api        100  -> /api, /oauth2, /.well-known, /relay, /ws-proxy/
+#   grpc       110  -> Management/Signal/Proxy gRPC (h2c 后端)
+#   health     120  -> /health 精确匹配, 指向内部 :9000
+
+http:
+  routers:
+    dashboard:
+      rule: "Host(`__DOMAIN__`)"
+      entryPoints:
+        - websecure
+      service: dashboard
+      priority: 1
+      tls:
+        certResolver: letsencrypt
+
+    management-api:
+      rule: "Host(`__DOMAIN__`) && (PathPrefix(`/api`) || PathPrefix(`/oauth2`) || PathPrefix(`/.well-known`) || Path(`/relay`) || PathPrefix(`/ws-proxy/`))"
+      entryPoints:
+        - websecure
+      service: netbird-server
+      priority: 100
+      tls:
+        certResolver: letsencrypt
+
+    management-grpc:
+      # h2c 后端: 后端是明文 HTTP/2, TLS 在 Traefik 终止.
+      rule: "Host(`__DOMAIN__`) && (PathPrefix(`/management.ManagementService/`) || PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ProxyService/`))"
+      entryPoints:
+        - websecure
+      service: netbird-server-h2c
+      priority: 110
+      tls:
+        certResolver: letsencrypt
+
+    netbird-health:
+      rule: "Host(`__DOMAIN__`) && Path(`/health`)"
+      entryPoints:
+        - websecure
+      service: netbird-health
+      priority: 120
+      tls:
+        certResolver: letsencrypt
+
+  services:
+    dashboard:
+      loadBalancer:
+        servers:
+          - url: "http://dashboard:80"
+
+    netbird-server:
+      loadBalancer:
+        servers:
+          - url: "http://netbird-server:80"
+
+    netbird-server-h2c:
+      loadBalancer:
+        servers:
+          - url: "h2c://netbird-server:80"
+
+    netbird-health:
+      loadBalancer:
+        servers:
+          - url: "http://netbird-server:9000"

@@ -1,0 +1,39 @@
+# Traefik 静态配置 (由 --configFile=/etc/traefik/traefik.yml 加载).
+#
+# 证书解析器 letsencrypt 通过 DNS-01 在 docker-compose.yml 的 command 中声明,
+# 因为 provider 名称需要来自 .env (文件配置不支持环境变量插值).
+#
+# 入口:
+#   websecure :8443  -> 对外发布, TLS 终止在这里
+#   internal  :8080  -> 仅容器网络可见, 用作 /ping 健康检查, 不发布到宿主机
+# 端口 80/443 不使用.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+  format: common
+
+accessLog: {}
+
+entryPoints:
+  websecure:
+    address: ":8443"
+    transport:
+      respondingTimeouts:
+        # 0 表示不设超时, 避免长连接 gRPC/WebSocket 被断开.
+        readTimeout: 0
+        writeTimeout: 0
+        idleTimeout: 0
+  internal:
+    address: ":8080"
+
+ping:
+  entryPoint: internal
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
