@@ -83,6 +83,10 @@ else
   ACME_DNS_DELAY="0"
   acme_resolvers_yaml="[]"
   router_tls='{}'
+
+  if [[ ! -f "${CERT_DIR}/${CERT_FULLCHAIN}" || ! -f "${CERT_DIR}/${CERT_KEY}" ]]; then
+    echo "警告: 未找到 ${CERT_DIR}/${CERT_FULLCHAIN} 或 ${CERT_DIR}/${CERT_KEY}; Traefik 启动会失败." >&2
+  fi
 fi
 
 command -v openssl >/dev/null 2>&1 || {
