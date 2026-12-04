@@ -1,0 +1,313 @@
+# Cloink 测试环境部署
+
+本目录是 `ohoimager/cloink-new-server`（Management + Signal + Relay + STUN 合体镜像）
+与 `ohoimager/cloink-new-dashboard` 的测试环境编排。设计前提：
+
+- 机器有公网 IP，但 **80/443 不可用**，对外只开 **8443/tcp**。
+- TLS 由 Traefik 通过 **ACME DNS-01** 申请，不依赖 HTTP-01 / TLS-ALPN。
+- STUN 使用 **3478/udp**。
+- 部署由 GitHub Actions 自托管 runner（标签 `cloink-test`）执行。
+
+## 目录内容
+
+| 文件 | 作用 |
+| --- | --- |
+| `docker-compose.yml` | traefik + dashboard + netbird-server，proxy/crowdsec 为可选 profile |
+| `traefik/traefik.yml` | Traefik 静态配置（入口、file provider、ping） |
+| `traefik/dynamic.yml.tmpl` | 路由模板，`render.sh` 渲染为 `traefik/dynamic.yml` |
+| `config.yaml.tmpl` | 合体服务配置模板，渲染为 `config.yaml` |
+| `dashboard.env.tmpl` | Dashboard 环境变量模板 |
+| `render.sh` | 从 `.env` 生成上述运行时文件，并首次生成 `secrets.env` |
+| `.env.example` | 全部可配置项（中文注释），复制为 `.env` |
+| `smoke.sh` | 部署后检查 Dashboard / 健康端点 / OIDC / 容器状态 |
+| `.github/workflows/deploy-test.yml` | CI 部署 + 失败自动回滚 |
+
+运行时生成且不应提交：`.env`、`secrets.env`、`config.yaml`、`dashboard.env`、
+`traefik/dynamic.yml`（见 `.gitignore`）。
+
+## 1. 服务器要求
+
+| 项目 | 要求 |
+| --- | --- |
+| 系统 | Ubuntu 22.04/24.04 或 Debian 12（其他发行版需自行调整 runner 安装） |
+| Docker | 24+，含 Compose v2（`docker compose version` 可用） |
+| 资源 | 最低 1 vCPU / 1 GB 内存 / 10 GB 磁盘 |
+| 工具 | `openssl`、`curl`、`bash`、`git` |
+
+```bash
+# Docker 官方安装脚本
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker "$USER"   # 重新登录后生效
+docker compose version
+```
+
+### DNS 与端口
+
+1. 在 DNS 服务商添加 **A 记录**：`vpn.example.com -> <公网 IP>`。
+2. 防火墙/安全组放行：
+
+| 端口 | 协议 | 用途 |
+| --- | --- | --- |
+| 8443 | TCP | Dashboard / Management API / gRPC / Dex / Relay 的 HTTPS |
+| 3478 | UDP | STUN |
+
+**不需要 80/443**：没有发布这两个端口，Traefik 的 ACME 走 DNS-01。
+
+### NAT / 端口转发（云主机或路由器）
+
+- 外部 `8443/tcp -> 宿主机 8443/tcp`
+- 外部 `3478/udp -> 宿主机 3478/udp`
+
+注意 **NAT 回环（hairpin）**：合体服务启动时会用
+`https://<domain>:<PUBLIC_PORT>` 访问自己的 Relay 做健康校验。若服务器自身无法
+回环访问公网 IP，健康端点会报 `unhealthy`。解决办法二选一：
+
+- 在路由器/云防火墙上启用 hairpin NAT；
+- 或给服务器配置 split-horizon DNS，让 `<domain>` 在内网解析到宿主机的内网 IP，
+  同时确保 8443 发布在 `0.0.0.0`（Compose 默认即如此）。
+
+## 2. 配置 DNS-01（Let's Encrypt）
+
+DNS 验证由 [lego](https://go-acme.github.io/lego/dns/) provider 完成，provider 名称和
+凭据都来自 `.env`：
+
+| 变量 | 说明 |
+| --- | --- |
+| `ACME_EMAIL` | 证书到期通知邮箱，必填 |
+| `ACME_DNS_PROVIDER` | provider 名称，默认 `cloudflare` |
+| `ACME_DNS_RESOLVERS` | 校验用递归 DNS，默认 `1.1.1.1:53,8.8.8.8:53` |
+| `ACME_DNS_DELAY` | TXT 记录传播慢时增加等待秒数（阿里云/腾讯云建议 60-120） |
+
+### Cloudflare（默认）
+
+1. 创建一个仅对目标 zone 有 **Zone → DNS → Edit** 权限的 API Token。
+2. 写入 `.env`：
+
+```dotenv
+ACME_DNS_PROVIDER=cloudflare
+CF_DNS_API_TOKEN=<token>
+# 仅当使用 Global API Key 时才需要：
+CF_API_EMAIL=you@example.com
+```
+
+### 阿里云
+
+```dotenv
+ACME_DNS_PROVIDER=alidns
+ALICLOUD_ACCESS_KEY=<AccessKeyId>
+ALICLOUD_SECRET_KEY=<AccessKeySecret>
+ALICLOUD_REGION_ID=cn-hangzhou
+ACME_DNS_DELAY=120
+```
+
+### 腾讯云
+
+```dotenv
+ACME_DNS_PROVIDER=tencentcloud
+TENCENTCLOUD_SECRET_ID=<SecretId>
+TENCENTCLOUD_SECRET_KEY=<SecretKey>
+TENCENTCLOUD_REGION=ap-guangzhou
+ACME_DNS_DELAY=120
+```
+
+其他 lego provider 同理：设置 `ACME_DNS_PROVIDER` 和该 provider 的凭据环境变量即可
+（变量名见 lego 文档，需要额外变量时在 `docker-compose.yml` 的 traefik
+`environment` 中补充）。
+
+## 3. 配置如何生成
+
+`render.sh` 复用 `infrastructure_files/getting-started.sh` 的输出形状：
+
+- `config.yaml` 对应 `render_combined_yaml()`；
+- `dashboard.env` 对应 `render_dashboard_env()`；
+- 路由等价于 `render_docker_compose_traefik_builtin()` 生成的 Traefik 标签，
+  这里改成 file provider + 模板。
+
+与 getting-started 默认值的差异：
+
+| 项目 | getting-started 默认 | 本测试环境 |
+| --- | --- | --- |
+| 对外端口 | 443 | **8443**（`PUBLIC_PORT`） |
+| TLS | TLS-01（需要 443） | **DNS-01**（不需要 80/443） |
+| Traefik 发布端口 | 80 + 443 | **仅 8443** |
+| 路由来源 | Docker labels | file provider（`traefik/dynamic.yml`） |
+| 信任前置代理 | 固定 Traefik IP | `trustedHTTPProxiesCount: 1` |
+
+`render.sh` 会在首次运行时生成并保存三个密钥到 `secrets.env`（权限 600），后续
+重复执行沿用，不会轮换：
+
+- `AUTH_SECRET`（Relay 认证）
+- `STORE_ENCRYPTION_KEY`（存储字段加密，base64 32 字节）
+- `SESSION_COOKIE_ENCRYPTION_KEY`（内置 Dex 会话 Cookie，base64 32 字节）
+
+## 4. 安装 GitHub Actions 自托管 Runner
+
+以专用用户 `runner` 为例（若直接使用当前用户，请保证该用户在 `docker` 组）：
+
+```bash
+sudo useradd -m -s /bin/bash runner
+sudo usermod -aG docker runner
+
+# 在 GitHub: Settings -> Actions -> Runners -> New self-hosted runner 获取 token
+sudo -u runner -H bash <<'EOF'
+mkdir -p ~/actions-runner && cd ~/actions-runner
+curl -fsSL -o runner.tar.gz \
+  https://github.com/actions/runner/releases/download/v2.319.1/actions-runner-linux-x64-2.319.1.tar.gz
+tar xzf runner.tar.gz
+./config.sh \
+  --url https://github.com/Kunlun-Hub/cloink-server \
+  --token <RUNNER_TOKEN> \
+  --labels cloink-test \
+  --unattended \
+  --work _work
+sudo ./svc.sh install runner
+sudo ./svc.sh start
+EOF
+```
+
+确认 runner 在线且标签包含 `cloink-test`：仓库 Settings → Actions → Runners。
+
+### 部署目录
+
+选择一个**持久**目录（不要放在 runner 的 `_work` 里，checkout 会清理未跟踪文件）：
+
+```bash
+sudo install -d -o runner -g runner /opt/cloink-test
+sudo -u runner cp /path/to/cloink-server/deploy/test-env/.env.example /opt/cloink-test/.env
+sudo -u runner chmod 600 /opt/cloink-test/.env
+sudo -u runner vi /opt/cloink-test/.env
+```
+
+在仓库 **Settings → Secrets and variables → Actions → Variables** 添加：
+
+| 变量 | 说明 |
+| --- | --- |
+| `TEST_DEPLOY_PATH` | 部署目录，例如 `/opt/cloink-test` |
+| `TEST_BASE_URL` | 可选，例如 `https://vpn.example.com:8443`；留空时 `smoke.sh` 用 `.env` 拼 |
+
+部署不需要 GitHub Secrets：DNS Token 只保存在服务器的 `.env`。工作流
+（`deploy-test.yml`）负责把本目录代码同步到 `TEST_DEPLOY_PATH`，并保留
+`.env` / `secrets.env` / 生成文件。
+
+## 5. 首次部署
+
+`.env` 准备好后，任选一种方式触发 `.github/workflows/deploy-test.yml`：
+
+- GitHub UI → Actions → **Deploy test environment** → Run workflow；
+- 服务器上手动执行一次等价流程：
+
+```bash
+cd /opt/cloink-test
+# 从仓库同步代码文件（首次可手工 cp，之后由 workflow 完成）
+cp -a /path/to/cloink-server/deploy/test-env/. .
+chmod +x render.sh smoke.sh
+./render.sh
+docker compose pull
+docker compose up -d
+./smoke.sh
+```
+
+`smoke.sh` 应输出 `OK: 冒烟检查全部通过`。首次签发证书可能要等几十秒，Traefik
+会异步完成 ACME 流程；若失败先看 `docker compose logs traefik`。
+
+### 触发时机
+
+- `workflow_run`：`Build and push Cloink server` 在 `main` 上成功结束后自动部署；
+- `repository_dispatch`（`deploy-test`）：供 dashboard 仓库在镜像构建后调用；
+- `workflow_dispatch`：手动。
+
+Dashboard 仓库可这样触发（需要对该仓库有写权限的 token）：
+
+```bash
+curl -X POST \
+  -H "Authorization: Bearer $GITHUB_TOKEN" \
+  -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/Kunlun-Hub/cloink-server/dispatches \
+  -d '{"event_type":"deploy-test"}'
+```
+
+## 6. 回滚
+
+### 自动回滚
+
+工作流在 `docker compose pull` 前记录当前容器的镜像 tag 与 image ID 到
+`.rollback/`。任意后续步骤失败时，会把旧 image ID 重新打回原 tag 并
+`docker compose up -d`，然后让 job 保持失败状态。
+
+### 手动回滚
+
+```bash
+cd /opt/cloink-test
+# 方式一：在 .env 固定上一版 tag
+sed -i 's/^SERVER_TAG=.*/SERVER_TAG=sha-<oldsha>/' .env
+./render.sh
+docker compose pull netbird-server
+docker compose up -d
+./smoke.sh
+
+# 方式二：使用工作流记录的旧镜像
+docker tag "$(cat .rollback/netbird-server.id)" "$(cat .rollback/netbird-server.image)"
+docker compose up -d
+```
+
+> SQLite 存储是向前迁移的。若新版本已升级数据库结构，回滚旧镜像可能失败；
+> 升级前建议先备份 `netbird-data` 卷。
+
+## 7. 日志
+
+```bash
+cd /opt/cloink-test
+docker compose logs -f traefik        # 访问日志、ACME 证书流程
+docker compose logs -f netbird-server # 合体服务（Management/Signal/Relay/Dex）
+docker compose logs -f dashboard
+docker compose ps                     # 容器与健康状态
+docker compose exec traefik ls -l /acme   # acme.json 所在卷
+```
+
+容器日志已限制为 `50m × 3`，避免占满磁盘。
+
+## 8. 客户端接入
+
+对外入口统一是 `https://<DOMAIN>:<PUBLIC_PORT>`（默认 8443）。
+
+- **CLI**：
+  ```bash
+  netbird up --management-url https://vpn.example.com:8443
+  ```
+- **桌面端**：登录页选择“使用自定义 Management Server”，填
+  `https://vpn.example.com:8443`。
+- **Android**：高级设置 / Advanced → Management Server 填
+  `https://vpn.example.com:8443`。
+
+Relay 会自动下发为 `rels://vpn.example.com:8443`，STUN 为
+`stun:vpn.example.com:3478`（或 IP:3478）。客户端所在网络需要能访问 8443/tcp
+和 3478/udp。
+
+## 9. 可选服务
+
+```bash
+# 身份感知反向代理
+docker compose --profile proxy up -d
+
+# CrowdSec 引擎（还需在 Traefik 启用 bouncer 插件与中间件才会生效）
+docker compose --profile crowdsec up -d
+```
+
+`proxy` 需要 `.env` 中有效的 `PROXY_TOKEN`，可用：
+
+```bash
+docker compose exec netbird-server \
+  /go/bin/netbird-server admin token create --name default-proxy \
+  --config /etc/netbird/config.yaml
+```
+
+注意：proxy 自身签发证书只支持 `tls-alpn-01` / `http-01`，都依赖公网 443；
+在本环境（80/443 不可用）下启用 proxy 需要额外方案（例如自带证书或另找
+443 入口）。它不是核心部署的一部分，默认不启动。
+
+## 10. 安全清单
+
+- `.env` 与 `secrets.env` 权限 600，永不提交；泄漏 DNS Token 后立即吊销重发。
+- 只发布 8443/tcp 与 3478/udp，不发布 80/443。
+- 定期备份 `netbird-data` 卷（SQLite 数据库与 Dex 数据）。
+- 测试环境也建议开启主机防火墙，仅放行上述端口与 SSH。
