@@ -143,7 +143,8 @@ ACME_DNS_DELAY=120
 
 镜像 tag 默认值：`SERVER_TAG=test`；`DASHBOARD_TAG=main`。dashboard 的 `test`
 tag 是 feature 分支的旧镜像（2026-08），main 分支推送的是 `main`/`latest`，
-不要再用 `test`。
+不要再用 `test`。已有 `.env` 若还写着 `DASHBOARD_TAG=test`，请改成 `main`
+（或删掉该行使用默认值），否则仍会拉旧镜像；`render.sh` 发现时会打印警告。
 
 `render.sh` 会在首次运行时生成并保存三个密钥到 `secrets.env`（权限 600），后续
 重复执行沿用，不会轮换：

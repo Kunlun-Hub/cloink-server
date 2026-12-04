@@ -35,6 +35,11 @@ ACME_DNS_DELAY="${ACME_DNS_DELAY:-0}"
   exit 1
 }
 
+# 兼容旧 .env: test 是 2026-08 feature 分支的旧 dashboard 镜像.
+if [[ "${DASHBOARD_TAG:-main}" == "test" ]]; then
+  echo "警告: DASHBOARD_TAG=test 是旧的 feature 镜像; 建议在 .env 中改为 main." >&2
+fi
+
 # 把逗号分隔的解析器转成 YAML flow 列表, 供静态配置里的
 # dnsChallenge.resolvers 使用.
 acme_resolvers_yaml=""
