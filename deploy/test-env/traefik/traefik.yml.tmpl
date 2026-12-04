@@ -1,0 +1,51 @@
+# Traefik 静态配置模板. ./render.sh 替换 ACME 占位符后写入 traefik.yml.
+#
+# certificatesResolvers 必须写在静态配置里: 与 --configFile 同时使用时,
+# 命令行 --certificatesresolvers.* 不会注册解析器 (且 CLI 参数名只接受全小写,
+# 例如 dnsChallenge/delayBeforeCheck 会被忽略). 静态文件里使用 camelCase.
+#
+# 入口:
+#   websecure :8443  -> 对外发布, TLS 终止在这里
+#   internal  :8080  -> 仅容器网络可见, 用作 /ping 健康检查, 不发布到宿主机
+# 端口 80/443 不使用.
+
+global:
+  checkNewVersion: false
+  sendAnonymousUsage: false
+
+log:
+  level: INFO
+  format: common
+
+accessLog: {}
+
+entryPoints:
+  websecure:
+    address: ":8443"
+    transport:
+      respondingTimeouts:
+        # 0 表示不设超时, 避免长连接 gRPC/WebSocket 被断开.
+        readTimeout: 0
+        writeTimeout: 0
+        idleTimeout: 0
+  internal:
+    address: ":8080"
+
+ping:
+  entryPoint: internal
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml
+    watch: true
+
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: "__ACME_EMAIL__"
+      storage: "/acme/acme.json"
+      dnsChallenge:
+        provider: "__ACME_DNS_PROVIDER__"
+        # 国内网络默认走阿里/腾讯公共 DNS; 可用 ACME_DNS_RESOLVERS 覆盖.
+        resolvers: __ACME_DNS_RESOLVERS__
+        delayBeforeCheck: __ACME_DNS_DELAY__

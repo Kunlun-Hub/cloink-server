@@ -3,5 +3,6 @@
 secrets.env
 config.yaml
 dashboard.env
+traefik/traefik.yml
 traefik/dynamic.yml
 .rollback/

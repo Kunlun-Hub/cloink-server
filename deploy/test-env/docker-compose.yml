@@ -20,12 +20,8 @@ services:
     container_name: cloink-traefik
     command:
       - "--configFile=/etc/traefik/traefik.yml"
-      # DNS-01: 不依赖 80/443, provider 与凭据全部来自 .env.
-      - "--certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL}"
-      - "--certificatesresolvers.letsencrypt.acme.storage=/acme/acme.json"
-      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.provider=${ACME_DNS_PROVIDER:-cloudflare}"
-      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.resolvers=${ACME_DNS_RESOLVERS:-1.1.1.1:53,8.8.8.8:53}"
-      - "--certificatesresolvers.letsencrypt.acme.dnsChallenge.delayBeforeCheck=${ACME_DNS_DELAY:-0}"
+      # ACME 解析器写在 traefik.yml (静态配置) 中; 与 --configFile 同用时
+      # 命令行 --certificatesresolvers.* 不生效.
       # 长连接 gRPC/WebSocket 不因代理超时断开 (与 getting-started.sh 一致).
       - "--serverstransport.forwardingtimeouts.responseheadertimeout=0s"
       - "--serverstransport.forwardingtimeouts.idleconntimeout=0s"
@@ -58,7 +54,7 @@ services:
 
   dashboard:
     <<: *default
-    image: ohoimager/cloink-new-dashboard:${DASHBOARD_TAG:-test}
+    image: ohoimager/cloink-new-dashboard:${DASHBOARD_TAG:-main}
     container_name: cloink-dashboard
     env_file:
       - ./dashboard.env

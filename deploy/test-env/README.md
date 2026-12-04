@@ -13,17 +13,18 @@
 | 文件 | 作用 |
 | --- | --- |
 | `docker-compose.yml` | traefik + dashboard + netbird-server，proxy/crowdsec 为可选 profile |
-| `traefik/traefik.yml` | Traefik 静态配置（入口、file provider、ping） |
+| `traefik/traefik.yml.tmpl` | 静态配置模板（入口、file provider、ACME 解析器），渲染为 `traefik/traefik.yml` |
 | `traefik/dynamic.yml.tmpl` | 路由模板，`render.sh` 渲染为 `traefik/dynamic.yml` |
 | `config.yaml.tmpl` | 合体服务配置模板，渲染为 `config.yaml` |
 | `dashboard.env.tmpl` | Dashboard 环境变量模板 |
 | `render.sh` | 从 `.env` 生成上述运行时文件，并首次生成 `secrets.env` |
 | `.env.example` | 全部可配置项（中文注释），复制为 `.env` |
 | `smoke.sh` | 部署后检查 Dashboard / 健康端点 / OIDC / 容器状态 |
+| `ddns.sh` | 动态公网 IP：解析数据源域名并 PATCH Cloudflare A 记录 |
 | `.github/workflows/deploy-test.yml` | CI 部署 + 失败自动回滚 |
 
 运行时生成且不应提交：`.env`、`secrets.env`、`config.yaml`、`dashboard.env`、
-`traefik/dynamic.yml`（见 `.gitignore`）。
+`traefik/traefik.yml`、`traefik/dynamic.yml`（见 `.gitignore`）。
 
 ## 1. 服务器要求
 
@@ -32,7 +33,7 @@
 | 系统 | Ubuntu 22.04/24.04 或 Debian 12（其他发行版需自行调整 runner 安装） |
 | Docker | 24+，含 Compose v2（`docker compose version` 可用） |
 | 资源 | 最低 1 vCPU / 1 GB 内存 / 10 GB 磁盘 |
-| 工具 | `openssl`、`curl`、`bash`、`git` |
+| 工具 | `openssl`、`curl`、`bash`、`git`；ddns.sh 另需 `jq` 或 `python3` |
 
 ```bash
 # Docker 官方安装脚本
@@ -75,8 +76,12 @@ DNS 验证由 [lego](https://go-acme.github.io/lego/dns/) provider 完成，prov
 | --- | --- |
 | `ACME_EMAIL` | 证书到期通知邮箱，必填 |
 | `ACME_DNS_PROVIDER` | provider 名称，默认 `cloudflare` |
-| `ACME_DNS_RESOLVERS` | 校验用递归 DNS，默认 `1.1.1.1:53,8.8.8.8:53` |
+| `ACME_DNS_RESOLVERS` | 校验用递归 DNS，默认 `223.5.5.5:53,119.29.29.29:53`（海外可改为 1.1.1.1/8.8.8.8） |
 | `ACME_DNS_DELAY` | TXT 记录传播慢时增加等待秒数（阿里云/腾讯云建议 60-120） |
+
+这些值由 `render.sh` 写进 `traefik/traefik.yml` 的 `certificatesResolvers`。解析器
+必须放在静态配置里：与 `--configFile` 同时使用时，命令行
+`--certificatesresolvers.*` 不会注册，且 CLI 只接受全小写参数名。
 
 ### Cloudflare（默认）
 
@@ -120,6 +125,8 @@ ACME_DNS_DELAY=120
 
 - `config.yaml` 对应 `render_combined_yaml()`；
 - `dashboard.env` 对应 `render_dashboard_env()`；
+- `traefik/traefik.yml` 由 `traefik/traefik.yml.tmpl` 渲染，ACME 解析器写在
+  静态配置的 `certificatesResolvers.letsencrypt`；
 - 路由等价于 `render_docker_compose_traefik_builtin()` 生成的 Traefik 标签，
   这里改成 file provider + 模板。
 
@@ -130,8 +137,13 @@ ACME_DNS_DELAY=120
 | 对外端口 | 443 | **8443**（`PUBLIC_PORT`） |
 | TLS | TLS-01（需要 443） | **DNS-01**（不需要 80/443） |
 | Traefik 发布端口 | 80 + 443 | **仅 8443** |
+| ACME 解析器位置 | CLI 参数 | 静态配置（`certificatesResolvers`） |
 | 路由来源 | Docker labels | file provider（`traefik/dynamic.yml`） |
 | 信任前置代理 | 固定 Traefik IP | `trustedHTTPProxiesCount: 1` |
+
+镜像 tag 默认值：`SERVER_TAG=test`；`DASHBOARD_TAG=main`。dashboard 的 `test`
+tag 是 feature 分支的旧镜像（2026-08），main 分支推送的是 `main`/`latest`，
+不要再用 `test`。
 
 `render.sh` 会在首次运行时生成并保存三个密钥到 `secrets.env`（权限 600），后续
 重复执行沿用，不会轮换：
@@ -283,7 +295,41 @@ Relay 会自动下发为 `rels://vpn.example.com:8443`，STUN 为
 `stun:vpn.example.com:3478`（或 IP:3478）。客户端所在网络需要能访问 8443/tcp
 和 3478/udp。
 
-## 9. 可选服务
+## 9. 动态公网 IP（ddns.sh）
+
+家宽 PPPoE 重拨后公网 IP 会变。`ddns.sh` 解析数据源域名得到当前公网 IP，与
+Cloudflare 上的 A 记录比较，不同才 PATCH：
+
+```bash
+cd /opt/cloink-test
+DDNS_DRY_RUN=1 ./ddns.sh   # 先看将要做的变更
+./ddns.sh                  # 实际更新
+```
+
+`.env` 中需要：
+
+| 变量 | 说明 |
+| --- | --- |
+| `DDNS_SOURCE_NAME` | 数据源域名，默认 `ddns-cmcc.4w.ink`；换成自己的 DDNS/回显域名即可 |
+| `DDNS_RECORD_NAME` | 要更新的 A 记录名，留空则用 `DOMAIN` |
+| `ZONE_ID` | Cloudflare zone ID |
+| `RECORD_ID` | 该 A 记录的 record ID |
+| `CF_DNS_API_TOKEN` | 与 ACME 共用的 Cloudflare API Token（需要 DNS Edit 权限） |
+| `DDNS_DRY_RUN` | 设为 `1` 时只打印，不 PATCH |
+
+依赖 `curl`、`dig` 或 `getent`、`jq` 或 `python3`。A 记录 TTL 建议设小
+（60-120 秒），让 DNS 尽快跟上 IP 变化。
+
+crontab 每 5 分钟执行（用拥有 `.env` 的用户，脚本会自己 `cd` 到所在目录）：
+
+```cron
+*/5 * * * * /opt/cloink-test/ddns.sh >> /var/log/cloink-ddns.log 2>&1
+```
+
+日志按需用 logrotate 切割。部署工作流也会把 `ddns.sh` 同步到
+`TEST_DEPLOY_PATH`，`.env` 不会被覆盖。
+
+## 10. 可选服务
 
 ```bash
 # 身份感知反向代理
@@ -305,7 +351,7 @@ docker compose exec netbird-server \
 在本环境（80/443 不可用）下启用 proxy 需要额外方案（例如自带证书或另找
 443 入口）。它不是核心部署的一部分，默认不启动。
 
-## 10. 安全清单
+## 11. 安全清单
 
 - `.env` 与 `secrets.env` 权限 600，永不提交；泄漏 DNS Token 后立即吊销重发。
 - 只发布 8443/tcp 与 3478/udp，不发布 80/443。
