@@ -1,5 +1,9 @@
-# Traefik 动态配置模板. ./render.sh 会把域名占位符替换为 .env 中的 DOMAIN,
+# Traefik 动态配置模板. ./render.sh 会替换 DOMAIN 与 __ROUTER_TLS__,
 # 输出到同目录的 dynamic.yml (已被 .gitignore 忽略).
+#
+# __ROUTER_TLS__ 由 CERT_MODE 决定 (替换 tls: 后面的值):
+#   acme   -> { certResolver: letsencrypt }
+#   custom -> {}  (证书由文件提供, 见 render.sh 追加的 tls.certificates)
 #
 # 路由优先级:
 #   dashboard  1    -> 兜底 "/"
@@ -15,8 +19,7 @@ http:
         - websecure
       service: dashboard
       priority: 1
-      tls:
-        certResolver: letsencrypt
+      tls: __ROUTER_TLS__
 
     management-api:
       rule: "Host(`__DOMAIN__`) && (PathPrefix(`/api`) || PathPrefix(`/oauth2`) || PathPrefix(`/.well-known`) || Path(`/relay`) || PathPrefix(`/ws-proxy/`))"
@@ -24,8 +27,7 @@ http:
         - websecure
       service: netbird-server
       priority: 100
-      tls:
-        certResolver: letsencrypt
+      tls: __ROUTER_TLS__
 
     management-grpc:
       # h2c 后端: 后端是明文 HTTP/2, TLS 在 Traefik 终止.
@@ -34,8 +36,7 @@ http:
         - websecure
       service: netbird-server-h2c
       priority: 110
-      tls:
-        certResolver: letsencrypt
+      tls: __ROUTER_TLS__
 
     netbird-health:
       rule: "Host(`__DOMAIN__`) && Path(`/health`)"
@@ -43,8 +44,7 @@ http:
         - websecure
       service: netbird-health
       priority: 120
-      tls:
-        certResolver: letsencrypt
+      tls: __ROUTER_TLS__
 
   services:
     dashboard:

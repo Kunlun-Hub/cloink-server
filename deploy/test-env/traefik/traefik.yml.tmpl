@@ -39,6 +39,8 @@ providers:
     filename: /etc/traefik/dynamic.yml
     watch: true
 
+# 仅 CERT_MODE=acme 使用; custom 模式 render.sh 会删除本块, 改用
+# 动态配置里的 tls.certificates 证书文件.
 certificatesResolvers:
   letsencrypt:
     acme:

@@ -4,7 +4,8 @@
 与 `ohoimager/cloink-new-dashboard` 的测试环境编排。设计前提：
 
 - 机器有公网 IP，但 **80/443 不可用**，对外只开 **8443/tcp**。
-- TLS 由 Traefik 通过 **ACME DNS-01** 申请，不依赖 HTTP-01 / TLS-ALPN。
+- TLS 两种模式：`CERT_MODE=acme`（DNS-01 自动签发，默认）或
+  `CERT_MODE=custom`（挂载已有证书；测试机使用 certd 签发的 `*.4w.ink` 通配证书）。
 - STUN 使用 **3478/udp**。
 - 部署由 GitHub Actions 自托管 runner（标签 `cloink-test`）执行。
 
@@ -24,7 +25,8 @@
 | `.github/workflows/deploy-test.yml` | CI 部署 + 失败自动回滚 |
 
 运行时生成且不应提交：`.env`、`secrets.env`、`config.yaml`、`dashboard.env`、
-`traefik/traefik.yml`、`traefik/dynamic.yml`（见 `.gitignore`）。
+`traefik/traefik.yml`、`traefik/dynamic.yml`、custom 模式的证书目录 `certs/`
+（见 `.gitignore`）。
 
 ## 1. 服务器要求
 
@@ -52,29 +54,78 @@ docker compose version
 | 8443 | TCP | Dashboard / Management API / gRPC / Dex / Relay 的 HTTPS |
 | 3478 | UDP | STUN |
 
-**不需要 80/443**：没有发布这两个端口，Traefik 的 ACME 走 DNS-01。
+**不需要 80/443**：没有发布这两个端口；acme 模式走 DNS-01，custom 模式直接加载
+证书文件。
 
 ### NAT / 端口转发（云主机或路由器）
 
 - 外部 `8443/tcp -> 宿主机 8443/tcp`
 - 外部 `3478/udp -> 宿主机 3478/udp`
 
-注意 **NAT 回环（hairpin）**：合体服务启动时会用
-`https://<domain>:<PUBLIC_PORT>` 访问自己的 Relay 做健康校验。若服务器自身无法
-回环访问公网 IP，健康端点会报 `unhealthy`。解决办法二选一：
+合体服务的容器通过 `extra_hosts` 把 `<domain>` 解析到 `host-gateway`，因此 relay
+健康检查会连到宿主上的 Traefik，而不是回环访问公网 IP。只要宿主本机能访问
+8443 即可；若宿主防火墙拦截了自身发布端口，健康检查仍会失败。
 
-- 在路由器/云防火墙上启用 hairpin NAT；
-- 或给服务器配置 split-horizon DNS，让 `<domain>` 在内网解析到宿主机的内网 IP，
-  同时确保 8443 发布在 `0.0.0.0`（Compose 默认即如此）。
+合体模式的已知限制：`/health` 可能返回 **503**（relay 与 management 复用端口，
+`listeners` 为 `null`），此时只要 `certificate_valid=true`，`smoke.sh` 会打印
+WARN 但不判失败。
 
-## 2. 配置 DNS-01（Let's Encrypt）
+## 2. 证书：ACME 或 certd 通配证书
+
+证书来源由 `CERT_MODE` 决定：
+
+| 变量 | 说明 |
+| --- | --- |
+| `CERT_MODE` | `acme`（默认，Traefik 用 DNS-01 自动签发）或 `custom`（加载已有证书） |
+| `CERT_DIR` | custom 模式宿主机证书目录，默认 `./certs`，挂载到容器 `/certs` |
+| `CERT_FULLCHAIN` | 证书链文件名，默认 `fullchain.pem` |
+| `CERT_KEY` | 私钥文件名，默认 `privkey.pem` |
+
+`render.sh` 按模式生成动态配置：acme 模式的路由用 `certResolver: letsencrypt`；
+custom 模式的路由用 `tls: {}`，并在 `traefik/dynamic.yml` 末尾追加
+`tls.certificates` 指向 `/certs/<file>`。证书文件只在 Traefik 启动时读取。
+
+### 2.1 测试环境：certd 通配证书（CERT_MODE=custom）
+
+测试机当前使用 **10.10.10.10 上 certd 签发的 `*.4w.ink` 通配证书**
+（Let's Encrypt，有效期到 **2026-12-29**），不再走 ACME DNS-01。`.env`：
+
+```dotenv
+CERT_MODE=custom
+CERT_DIR=./certs
+CERT_FULLCHAIN=fullchain.pem
+CERT_KEY=privkey.pem
+DOMAIN=vpn.4w.ink   # 必须被通配证书覆盖（*.4w.ink 只覆盖一级）
+```
+
+`CERT_DIR` 相对 Compose 项目目录，`./certs` 即 `/opt/cloink-test/certs`。
+分发与权限：
+
+```bash
+install -d -m 700 /opt/cloink-test/certs
+install -m 600 fullchain.pem /opt/cloink-test/certs/fullchain.pem
+install -m 600 privkey.pem   /opt/cloink-test/certs/privkey.pem
+cd /opt/cloink-test && ./render.sh && docker compose up -d
+```
+
+- 证书文件 `chmod 600`，目录至少 `700`（目录没有执行位无法进入），由 root
+  或 runner 用户持有。
+- `fullchain.pem` 必须包含叶子证书 + 中间证书；只放叶子会让部分客户端校验失败。
+- 续期/重新分发后必须 **重启 Traefik**：证书文件不是动态配置，执行
+  `docker compose restart traefik` 才会重新加载。
+- certd 的 `cert.yaml` 是幂等的：重复执行签发/续期不会叠加变更；分发脚本也应
+  幂等（先比较 `sha256sum`，内容相同就不重启）。
+- 验证：
+  `openssl s_client -connect <domain>:8443 -servername <domain> </dev/null 2>/dev/null | openssl x509 -noout -dates`
+
+### 2.2 DNS-01（CERT_MODE=acme，默认）
 
 DNS 验证由 [lego](https://go-acme.github.io/lego/dns/) provider 完成，provider 名称和
 凭据都来自 `.env`：
 
 | 变量 | 说明 |
 | --- | --- |
-| `ACME_EMAIL` | 证书到期通知邮箱，必填 |
+| `ACME_EMAIL` | 证书到期通知邮箱，acme 模式必填 |
 | `ACME_DNS_PROVIDER` | provider 名称，默认 `cloudflare` |
 | `ACME_DNS_RESOLVERS` | 校验用递归 DNS，默认 `223.5.5.5:53,119.29.29.29:53`（海外可改为 1.1.1.1/8.8.8.8） |
 | `ACME_DNS_DELAY` | TXT 记录传播慢时增加等待秒数（阿里云/腾讯云建议 60-120） |
@@ -125,8 +176,11 @@ ACME_DNS_DELAY=120
 
 - `config.yaml` 对应 `render_combined_yaml()`；
 - `dashboard.env` 对应 `render_dashboard_env()`；
-- `traefik/traefik.yml` 由 `traefik/traefik.yml.tmpl` 渲染，ACME 解析器写在
-  静态配置的 `certificatesResolvers.letsencrypt`；
+- `traefik/traefik.yml` 由 `traefik/traefik.yml.tmpl` 渲染，acme 模式包含
+  静态 `certificatesResolvers.letsencrypt`，custom 模式会删掉该块；
+- `traefik/dynamic.yml` 由 `traefik/dynamic.yml.tmpl` 渲染，`__ROUTER_TLS__`
+  按模式替换为 `tls: { certResolver: letsencrypt }` 或 `tls: {}`，custom 模式
+  额外追加 `tls.certificates`；
 - 路由等价于 `render_docker_compose_traefik_builtin()` 生成的 Traefik 标签，
   这里改成 file provider + 模板。
 
@@ -135,9 +189,9 @@ ACME_DNS_DELAY=120
 | 项目 | getting-started 默认 | 本测试环境 |
 | --- | --- | --- |
 | 对外端口 | 443 | **8443**（`PUBLIC_PORT`） |
-| TLS | TLS-01（需要 443） | **DNS-01**（不需要 80/443） |
+| TLS | TLS-01（需要 443） | acme: DNS-01；custom: 挂载 certd 证书 |
 | Traefik 发布端口 | 80 + 443 | **仅 8443** |
-| ACME 解析器位置 | CLI 参数 | 静态配置（`certificatesResolvers`） |
+| ACME 解析器位置 | CLI 参数 | 仅 acme 模式，写在静态配置 `certificatesResolvers` |
 | 路由来源 | Docker labels | file provider（`traefik/dynamic.yml`） |
 | 信任前置代理 | 固定 Traefik IP | `trustedHTTPProxiesCount: 1` |
 

@@ -42,6 +42,8 @@ services:
     volumes:
       - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      # CERT_MODE=custom 时读取; acme 模式下不访问该目录.
+      - ${CERT_DIR:-./certs}:/certs:ro
       - traefik-acme:/acme
     networks:
       - netbird
@@ -79,6 +81,10 @@ services:
     volumes:
       - netbird-data:/var/lib/netbird
       - ./config.yaml:/etc/netbird/config.yaml:ro
+    extra_hosts:
+      # 合体模式下 relay 健康检查会访问 https://DOMAIN:PUBLIC_PORT;
+      # 解析到宿主网关, 让容器内能连到宿主上的 Traefik.
+      - "${DOMAIN}:host-gateway"
     networks:
       - netbird
     healthcheck:

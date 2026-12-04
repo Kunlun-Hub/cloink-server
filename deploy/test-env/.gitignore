@@ -3,6 +3,7 @@
 secrets.env
 config.yaml
 dashboard.env
+certs/
 traefik/traefik.yml
 traefik/dynamic.yml
 .rollback/
