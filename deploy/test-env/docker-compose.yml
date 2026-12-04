@@ -3,7 +3,7 @@
 # 拓扑: traefik (8443/tcp, DNS-01) -> dashboard + netbird-server
 # 内部服务只监听容器网络, 宿主机只暴露 HTTPS 端口和 STUN/udp.
 # 所有可变配置来自同目录的 .env; 生成的 config.yaml/dashboard.env/
-# traefik/dynamic.yml 由 ./render.sh 写入, 不要手工编辑.
+# traefik/traefik.yml/traefik/dynamic.yml 由 ./render.sh 写入, 不要手工编辑.
 
 x-default: &default
   restart: unless-stopped
