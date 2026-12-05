@@ -98,6 +98,7 @@ func (h *handler) createSetupKey(w http.ResponseWriter, r *http.Request) {
 		allowExtraDNSLabels = *req.AllowExtraDnsLabels
 	}
 
+	// CLOINK: setupkey-owner — pass the optional owner through to the manager.
 	var ownerUserID string
 	if req.OwnerUserId != nil {
 		ownerUserID = *req.OwnerUserId
@@ -253,6 +254,7 @@ func ToResponseBody(key *types.SetupKey) *api.SetupKey {
 		state = "valid"
 	}
 
+	// CLOINK: setupkey-owner — expose the owner in API responses.
 	var ownerUserID *string
 	if key.OwnerUserID != "" {
 		owner := key.OwnerUserID
