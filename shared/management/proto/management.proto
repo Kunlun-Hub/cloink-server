@@ -1125,6 +1125,11 @@ message PeerCompact {
   // regardless of last_login_unix_nano and the account's expiration settings,
   // so the local peer's Calculate() lists it among the offline peers.
   bool login_expired = 15;
+
+  // CLOINK: user-acl — account user ID owning the peer, so the client can
+  // resolve PolicyCompact.source_user_ids / destination_user_ids. Empty for
+  // peers registered without a user.
+  string user_id = 16;
 }
 
 // PolicyCompact is the compact form of a policy rule. Group references use
@@ -1185,6 +1190,12 @@ message PolicyCompact {
   // authorizer accepts a client on.
   string session_pub_key = 14;
   string session_display_name = 15;
+
+  // CLOINK: user-acl — account user IDs named on each rule side. Calculate()
+  // unions the peers owned by these users (PeerCompact.user_id) with the
+  // group-resolved peers; a peer with an empty user_id never matches.
+  repeated string source_user_ids = 16;
+  repeated string destination_user_ids = 17;
 }
 
 // ResourceCompact mirrors types.Resource. Used by PolicyCompact to carry

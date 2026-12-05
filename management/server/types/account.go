@@ -919,8 +919,8 @@ func (a *Account) applyPolicyRule(
 	generateResources func(*PolicyRule, []*nbpeer.Peer, int),
 	state *PeerConnResolveState,
 ) {
-	sourcePeers, peerInSources := a.resolveRuleEndpoint(ctx, rule.SourceResource, rule.Sources, peer.ID, sourcePostureChecks, validatedPeersMap)
-	destinationPeers, peerInDestinations := a.resolveRuleEndpoint(ctx, rule.DestinationResource, rule.Destinations, peer.ID, nil, validatedPeersMap)
+	sourcePeers, peerInSources := a.resolveRuleEndpoint(ctx, rule.SourceResource, rule.Sources, rule.SourcesUsers, peer.ID, sourcePostureChecks, validatedPeersMap)
+	destinationPeers, peerInDestinations := a.resolveRuleEndpoint(ctx, rule.DestinationResource, rule.Destinations, rule.DestinationsUsers, peer.ID, nil, validatedPeersMap)
 
 	cb := RuleAuthCallbacks{
 		CollectSSHUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
@@ -938,6 +938,7 @@ func (a *Account) resolveRuleEndpoint(
 	ctx context.Context,
 	resource Resource,
 	groups []string,
+	users []string,
 	peerID string,
 	postureChecks []string,
 	validatedPeersMap map[string]struct{},
@@ -945,7 +946,7 @@ func (a *Account) resolveRuleEndpoint(
 	if resource.Type == ResourceTypePeer && resource.ID != "" {
 		return a.getPeerFromResource(ctx, resource, peerID, postureChecks, validatedPeersMap)
 	}
-	return a.getAllPeersFromGroups(ctx, groups, peerID, postureChecks, validatedPeersMap)
+	return a.getAllPeersFromGroups(ctx, groups, users, peerID, postureChecks, validatedPeersMap)
 }
 
 // collectAuthorizedUsers populates the target map with authorized user mappings from the rule.
@@ -1094,10 +1095,53 @@ func ruleHasDestination(rule *PolicyRule, peerID string, peerGroupIDs map[string
 // Returns a list of peers from specified groups that pass specified posture checks
 // and a boolean indicating if the supplied peer ID exists within these groups.
 //
+// CLOINK: user-acl — the user list widens the group membership to peers owned by
+// those users; peers without a user ID never match.
+//
 // Important: Posture checks are applicable only to source group peers,
 // for destination group peers, call this method with an empty list of sourcePostureChecksIDs
-func (a *Account) getAllPeersFromGroups(ctx context.Context, groups []string, peerID string, sourcePostureChecksIDs []string, validatedPeersMap map[string]struct{}) ([]*nbpeer.Peer, bool) {
-	return a.filterPolicyPeers(ctx, a.getUniquePeerIDsFromGroupsIDs(ctx, groups), peerID, sourcePostureChecksIDs, validatedPeersMap)
+func (a *Account) getAllPeersFromGroups(ctx context.Context, groups []string, users []string, peerID string, sourcePostureChecksIDs []string, validatedPeersMap map[string]struct{}) ([]*nbpeer.Peer, bool) {
+	return a.filterPolicyPeers(ctx, a.getUniquePeerIDsFromGroupsAndUsers(ctx, groups, users), peerID, sourcePostureChecksIDs, validatedPeersMap)
+}
+
+// getUniquePeerIDsFromGroupsAndUsers unions the peers of the given groups with the
+// peers owned by the given account users. It keeps the All-group shortcut of
+// getUniquePeerIDsFromGroupsIDs so a single group side resolves as before.
+func (a *Account) getUniquePeerIDsFromGroupsAndUsers(ctx context.Context, groups []string, users []string) []string {
+	peerIDs := a.getUniquePeerIDsFromGroupsIDs(ctx, groups)
+	userSet := make(map[string]struct{}, len(users))
+	for _, userID := range users {
+		if userID != "" {
+			userSet[userID] = struct{}{}
+		}
+	}
+	if len(userSet) == 0 {
+		return peerIDs
+	}
+
+	seen := make(map[string]struct{}, len(peerIDs))
+	ids := make([]string, 0, len(peerIDs))
+	for _, peerID := range peerIDs {
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	for peerID, peer := range a.Peers {
+		if peer == nil || peer.UserID == "" {
+			continue
+		}
+		if _, ok := userSet[peer.UserID]; !ok {
+			continue
+		}
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	return ids
 }
 
 // getPeerFromResource resolves a rule side that names a peer directly, admitting it

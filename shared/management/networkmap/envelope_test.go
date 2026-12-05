@@ -581,3 +581,48 @@ func buildRoutedResourceComponents(t *testing.T) (*types.NetworkMapComponents, s
 
 	return c, routerKey
 }
+
+// A user-scoped rule must survive the components round trip: the peer owner and
+// the rule's user lists travel on the wire so the client's Calculate() resolves
+// the same peers the server did.
+func TestEnvelopeToNetworkMap_UserScopedRule(t *testing.T) {
+	c, localPeerKey := buildSmokeComponents(t)
+	c.Peers["peer-A"].UserID = "user-1"
+	c.Peers["peer-B"].UserID = "user-2"
+	c.Policies = []*nmdata.Policy{{
+		ID: "pol-user", PublicID: "1", Enabled: true,
+		Rules: []*nmdata.PolicyRule{{
+			ID:                "rule-user",
+			Enabled:           true,
+			Action:            string(types.PolicyTrafficActionAccept),
+			Protocol:          string(types.PolicyRuleProtocolALL),
+			SourcesUsers:      []string{"user-1"},
+			DestinationsUsers: []string{"user-2"},
+		}},
+	}}
+
+	result := roundTripComponents(t, c, localPeerKey)
+
+	require.NotNil(t, result.Components)
+	require.Len(t, result.Components.Policies, 1)
+	rule := result.Components.Policies[0].Rules[0]
+	assert.Equal(t, []string{"user-1"}, rule.SourcesUsers)
+	assert.Equal(t, []string{"user-2"}, rule.DestinationsUsers)
+
+	usersByLabel := map[string]string{}
+	for _, peer := range result.Components.Peers {
+		usersByLabel[peer.DNSLabel] = peer.UserID
+	}
+	assert.Equal(t, "user-1", usersByLabel["peerA"])
+	assert.Equal(t, "user-2", usersByLabel["peerB"])
+
+	require.NotEmpty(t, result.NetworkMap.FirewallRules, "a user-scoped rule must produce firewall rules on the client")
+	found := false
+	for _, fr := range result.NetworkMap.FirewallRules {
+		if fr.PeerIP == "100.64.0.2" {
+			found = true
+			break
+		}
+	}
+	assert.True(t, found, "the destination user's peer should be reachable")
+}

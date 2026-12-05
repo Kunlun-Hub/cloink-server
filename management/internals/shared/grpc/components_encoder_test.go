@@ -917,3 +917,24 @@ func TestEncodeNetworkMapEnvelope_AccountPathKeepsGroupResources(t *testing.T) {
 	assert.Equal(t, serverRoutes, routeNetIDs(res.NetworkMap.GetRoutes()),
 		"the client must compute the same routes from the envelope as management computes from the components")
 }
+
+func TestEncodeNetworkMapEnvelope_UserScopedRule(t *testing.T) {
+	c := newTestComponents()
+	c.Peers["peer-a"].UserID = "user-1"
+	c.Peers["peer-b"].UserID = "user-2"
+	rule := c.Policies[0].Rules[0]
+	rule.SourcesUsers = []string{"user-1"}
+	rule.DestinationsUsers = []string{"user-2"}
+
+	full := EncodeNetworkMapEnvelope(ComponentsEnvelopeInput{Components: c}).GetFull()
+	require.Len(t, full.Policies, 1)
+	assert.Equal(t, []string{"user-1"}, full.Policies[0].SourceUserIds)
+	assert.Equal(t, []string{"user-2"}, full.Policies[0].DestinationUserIds)
+
+	byLabel := map[string]*proto.PeerCompact{}
+	for _, p := range full.Peers {
+		byLabel[p.DnsLabel] = p
+	}
+	assert.Equal(t, "user-1", byLabel["peera"].UserId)
+	assert.Equal(t, "user-2", byLabel["peerb"].UserId)
+}

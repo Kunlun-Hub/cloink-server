@@ -361,6 +361,10 @@ func decodePeerCompact(pc *proto.PeerCompact, peerID string) *nmdata.Peer {
 		// sentinel into a downstream record).
 		peer.UserID = "<env-sso>"
 	}
+	// CLOINK: user-acl — prefer the real owner so user-scoped rules resolve.
+	if pc.UserId != "" {
+		peer.UserID = pc.UserId
+	}
 	if pc.LastLoginUnixNano != 0 {
 		t := time.Unix(0, pc.LastLoginUnixNano)
 		peer.LastLogin = &t
@@ -400,7 +404,9 @@ func decodePolicyCompact(pc *proto.PolicyCompact, policyID string, peerIDByIndex
 		Ports:               uint32SliceToStrings(pc.Ports),
 		PortRanges:          portRangesFromProto(pc.PortRanges),
 		Sources:             pc.SourceGroupIds,
+		SourcesUsers:        pc.SourceUserIds,
 		Destinations:        pc.DestinationGroupIds,
+		DestinationsUsers:   pc.DestinationUserIds,
 		AuthorizedUser:      pc.AuthorizedUser,
 		AuthorizedGroups:    authorizedGroupsFromProto(pc.AuthorizedGroups),
 		SessionPubKey:       pc.SessionPubKey,

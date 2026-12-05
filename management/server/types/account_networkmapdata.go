@@ -292,14 +292,17 @@ func twinRule(r *PolicyRule) *nmdata.PolicyRule {
 		}
 	}
 	return &nmdata.PolicyRule{
-		ID:                  r.ID,
-		PolicyID:            r.PolicyID,
-		Enabled:             r.Enabled,
-		Action:              string(r.Action),
-		Protocol:            string(r.Protocol),
-		Bidirectional:       r.Bidirectional,
-		Sources:             r.Sources,
+		ID:            r.ID,
+		PolicyID:      r.PolicyID,
+		Enabled:       r.Enabled,
+		Action:        string(r.Action),
+		Protocol:      string(r.Protocol),
+		Bidirectional: r.Bidirectional,
+		Sources:       r.Sources,
+		// CLOINK: user-acl — carry user lists into the slim twin.
+		SourcesUsers:        r.SourcesUsers,
 		Destinations:        r.Destinations,
+		DestinationsUsers:   r.DestinationsUsers,
 		SourceResource:      twinResource(r.SourceResource),
 		DestinationResource: twinResource(r.DestinationResource),
 		Ports:               r.Ports,

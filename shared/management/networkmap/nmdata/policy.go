@@ -23,14 +23,17 @@ type Policy struct {
 
 // PolicyRule is the slim twin of types.PolicyRule.
 type PolicyRule struct {
-	ID                  string
-	PolicyID            string
-	Enabled             bool
-	Action              string
-	Protocol            string
-	Bidirectional       bool
-	Sources             []string
+	ID            string
+	PolicyID      string
+	Enabled       bool
+	Action        string
+	Protocol      string
+	Bidirectional bool
+	Sources       []string
+	// CLOINK: user-acl — account users resolved to their peers per network map.
+	SourcesUsers        []string
 	Destinations        []string
+	DestinationsUsers   []string
 	SourceResource      Resource
 	DestinationResource Resource
 	Ports               []string
@@ -73,6 +76,29 @@ func (p *Policy) SourceGroups() []string {
 	}
 
 	return groupIDs
+}
+
+// SourceUsers returns the distinct account user IDs named as rule sources.
+// CLOINK: user-acl.
+func (p *Policy) SourceUsers() []string {
+	if len(p.Rules) == 1 && p.Rules[0] != nil {
+		return p.Rules[0].SourcesUsers
+	}
+	users := make(map[string]struct{}, len(p.Rules))
+	for _, rule := range p.Rules {
+		if rule == nil {
+			continue
+		}
+		for _, userID := range rule.SourcesUsers {
+			users[userID] = struct{}{}
+		}
+	}
+
+	userIDs := make([]string, 0, len(users))
+	for userID := range users {
+		userIDs = append(userIDs, userID)
+	}
+	return userIDs
 }
 
 // IsAccept reports whether the rule allows traffic; only such rules may grant SSH access.

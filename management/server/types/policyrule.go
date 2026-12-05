@@ -33,11 +33,19 @@ type PolicyRule struct {
 	// Destinations policy destination groups
 	Destinations []string `gorm:"serializer:json"`
 
+	// CLOINK: user-acl — destination account users, resolved to their peers per network map.
+	// DestinationsUsers policy destination user IDs
+	DestinationsUsers []string `gorm:"serializer:json"`
+
 	// DestinationResource policy destination resource that the rule is applied to
 	DestinationResource Resource `gorm:"serializer:json"`
 
 	// Sources policy source groups
 	Sources []string `gorm:"serializer:json"`
+
+	// CLOINK: user-acl — source account users, resolved to their peers per network map.
+	// SourcesUsers policy source user IDs
+	SourcesUsers []string `gorm:"serializer:json"`
 
 	// SourceResource policy source resource that the rule is applied to
 	SourceResource Resource `gorm:"serializer:json"`
@@ -84,8 +92,10 @@ func (pm *PolicyRule) Copy() *PolicyRule {
 		Enabled:             pm.Enabled,
 		Action:              pm.Action,
 		Destinations:        make([]string, len(pm.Destinations)),
+		DestinationsUsers:   make([]string, len(pm.DestinationsUsers)),
 		DestinationResource: pm.DestinationResource,
 		Sources:             make([]string, len(pm.Sources)),
+		SourcesUsers:        make([]string, len(pm.SourcesUsers)),
 		SourceResource:      pm.SourceResource,
 		Bidirectional:       pm.Bidirectional,
 		Protocol:            pm.Protocol,
@@ -97,7 +107,9 @@ func (pm *PolicyRule) Copy() *PolicyRule {
 		SessionDisplayName:  pm.SessionDisplayName,
 	}
 	copy(rule.Destinations, pm.Destinations)
+	copy(rule.DestinationsUsers, pm.DestinationsUsers)
 	copy(rule.Sources, pm.Sources)
+	copy(rule.SourcesUsers, pm.SourcesUsers)
 	copy(rule.Ports, pm.Ports)
 	copy(rule.PortRanges, pm.PortRanges)
 	for k, v := range pm.AuthorizedGroups {
@@ -129,7 +141,9 @@ func (pm *PolicyRule) Equal(other *PolicyRule) bool {
 	}
 
 	return util.ElementsMatch(pm.Sources, other.Sources) &&
+		util.ElementsMatch(pm.SourcesUsers, other.SourcesUsers) &&
 		util.ElementsMatch(pm.Destinations, other.Destinations) &&
+		util.ElementsMatch(pm.DestinationsUsers, other.DestinationsUsers) &&
 		util.ElementsMatch(pm.Ports, other.Ports) &&
 		util.ElementsMatch(pm.PortRanges, other.PortRanges) &&
 		authorizedGroupsEqual(pm.AuthorizedGroups, other.AuthorizedGroups)

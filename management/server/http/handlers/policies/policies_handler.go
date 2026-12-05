@@ -149,9 +149,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 
 		hasSources := rule.Sources != nil
 		hasSourceResource := rule.SourceResource != nil
+		hasSourcesUsers := rule.SourcesUsers != nil && len(*rule.SourcesUsers) > 0
 
 		hasDestinations := rule.Destinations != nil
 		hasDestinationResource := rule.DestinationResource != nil
+		hasDestinationsUsers := rule.DestinationsUsers != nil && len(*rule.DestinationsUsers) > 0
 
 		if hasSources && hasSourceResource {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or  source resources, not both"), w)
@@ -163,7 +165,8 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			return
 		}
 
-		if !(hasSources || hasSourceResource) || !(hasDestinations || hasDestinationResource) {
+		// CLOINK: user-acl — a side may be named only by users.
+		if !(hasSources || hasSourceResource || hasSourcesUsers) || !(hasDestinations || hasDestinationResource || hasDestinationsUsers) {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or source resources and destinations or destination resources"), w)
 			return
 		}
@@ -179,6 +182,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			pr.Sources = *rule.Sources
 		}
 
+		// CLOINK: user-acl — map source user IDs onto the rule.
+		if rule.SourcesUsers != nil {
+			pr.SourcesUsers = *rule.SourcesUsers
+		}
+
 		if hasSourceResource {
 			// TODO: validate the resource id and type
 			sourceResource := &types.Resource{}
@@ -188,6 +196,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 
 		if hasDestinations {
 			pr.Destinations = *rule.Destinations
+		}
+
+		// CLOINK: user-acl — map destination user IDs onto the rule.
+		if rule.DestinationsUsers != nil {
+			pr.DestinationsUsers = *rule.DestinationsUsers
 		}
 
 		if hasDestinationResource {
@@ -401,6 +414,16 @@ func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 		if len(r.Ports) != 0 {
 			portsCopy := r.Ports
 			rule.Ports = &portsCopy
+		}
+
+		// CLOINK: user-acl — expose source/destination user IDs in the response.
+		if len(r.SourcesUsers) != 0 {
+			sourcesUsersCopy := r.SourcesUsers
+			rule.SourcesUsers = &sourcesUsersCopy
+		}
+		if len(r.DestinationsUsers) != 0 {
+			destinationsUsersCopy := r.DestinationsUsers
+			rule.DestinationsUsers = &destinationsUsersCopy
 		}
 
 		if len(r.PortRanges) != 0 {
