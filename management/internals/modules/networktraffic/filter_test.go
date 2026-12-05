@@ -57,10 +57,10 @@ func TestFilterParseFromRequestAcceptsLongRanges(t *testing.T) {
 	require.Equal(t, time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC), *month.StartDate)
 	require.Equal(t, time.Date(2026, 9, 27, 0, 0, 0, 0, time.UTC), *month.EndDate)
 
-	var allTime Filter
-	err = allTime.ParseFromRequest(httptest.NewRequest("GET", "/?start_date=1970-01-01T00%3A00%3A00Z&end_date=2026-09-27T00%3A00%3A00Z", nil))
+	var entireRange Filter
+	err = entireRange.ParseFromRequest(httptest.NewRequest("GET", "/?start_date=1970-01-01T00%3A00%3A00Z&end_date=2026-09-27T00%3A00%3A00Z", nil))
 	require.NoError(t, err)
-	require.Equal(t, time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), *allTime.StartDate)
+	require.Equal(t, time.Date(1970, 1, 1, 0, 0, 0, 0, time.UTC), *entireRange.StartDate)
 }
 
 func TestFilterParseFromRequestResourceFilters(t *testing.T) {
