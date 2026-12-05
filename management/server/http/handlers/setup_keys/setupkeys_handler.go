@@ -98,8 +98,13 @@ func (h *handler) createSetupKey(w http.ResponseWriter, r *http.Request) {
 		allowExtraDNSLabels = *req.AllowExtraDnsLabels
 	}
 
+	var ownerUserID string
+	if req.OwnerUserId != nil {
+		ownerUserID = *req.OwnerUserId
+	}
+
 	setupKey, err := h.accountManager.CreateSetupKey(r.Context(), accountID, req.Name, types.SetupKeyType(req.Type), expiresIn,
-		req.AutoGroups, req.UsageLimit, userID, ephemeral, allowExtraDNSLabels)
+		req.AutoGroups, req.UsageLimit, userID, ephemeral, allowExtraDNSLabels, ownerUserID)
 	if err != nil {
 		util.WriteError(r.Context(), err, w)
 		return
@@ -248,6 +253,12 @@ func ToResponseBody(key *types.SetupKey) *api.SetupKey {
 		state = "valid"
 	}
 
+	var ownerUserID *string
+	if key.OwnerUserID != "" {
+		owner := key.OwnerUserID
+		ownerUserID = &owner
+	}
+
 	return &api.SetupKey{
 		Id:                  key.Id,
 		Key:                 key.KeySecret,
@@ -264,5 +275,6 @@ func ToResponseBody(key *types.SetupKey) *api.SetupKey {
 		UsageLimit:          key.UsageLimit,
 		Ephemeral:           key.Ephemeral,
 		AllowExtraDnsLabels: key.AllowExtraDNSLabels,
+		OwnerUserId:         ownerUserID,
 	}
 }

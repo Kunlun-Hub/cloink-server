@@ -701,6 +701,7 @@ type peerAddAuthConfig struct {
 	AccountID           string
 	SetupKeyID          string
 	SetupKeyName        string
+	OwnerUserID         string
 	GroupsToAdd         []string
 	AllowExtraDNSLabels bool
 	Ephemeral           bool
@@ -786,6 +787,9 @@ func (am *DefaultAccountManager) handleSetupKeyAddedPeer(ctx context.Context, en
 	config.SetupKeyName = sk.Name
 	config.AllowExtraDNSLabels = sk.AllowExtraDNSLabels
 	config.AccountID = sk.AccountID
+	// Peers authenticated only by a setup key have no user of their own, so
+	// attribute them to the key's owner.
+	config.OwnerUserID = sk.OwnerUserID
 
 	return nil
 }
@@ -846,13 +850,17 @@ func (am *DefaultAccountManager) AddPeer(ctx context.Context, accountID, setupKe
 	}
 
 	registrationTime := time.Now().UTC()
+	peerUserID := userID
+	if peerUserID == "" {
+		peerUserID = peerAddConfig.OwnerUserID
+	}
 	newPeer = &nbpeer.Peer{
 		ID:                          xid.New().String(),
 		AccountID:                   accountID,
 		Key:                         peer.Key,
 		Meta:                        peer.Meta,
 		Name:                        peer.Meta.Hostname,
-		UserID:                      userID,
+		UserID:                      peerUserID,
 		Status:                      &nbpeer.PeerStatus{Connected: false, LastSeen: registrationTime},
 		SSHEnabled:                  false,
 		SSHKey:                      peer.SSHKey,

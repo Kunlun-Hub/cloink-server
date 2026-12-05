@@ -1422,6 +1422,10 @@ components:
           description: Allow extra DNS labels to be added to the peer
           type: boolean
           example: true
+        owner_user_id:
+          description: ID of the user who created the setup key and owns peers registered with it
+          type: string
+          example: "ch8i4ug6lnn4g9hqv7m0"
       required:
         - id
         - key
@@ -1511,6 +1515,10 @@ components:
           description: Allow extra DNS labels to be added to the peer
           type: boolean
           example: true
+        owner_user_id:
+          description: ID of the account user who owns peers registered with this key. Defaults to the authenticated user; only administrators and owners may set a different user.
+          type: string
+          example: "ch8i4ug6lnn4g9hqv7m0"
       required:
         - name
         - type
