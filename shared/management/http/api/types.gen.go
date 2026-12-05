@@ -3044,6 +3044,9 @@ type CreateSetupKeyRequest struct {
 	// Name Setup Key name
 	Name string `json:"name"`
 
+	// OwnerUserId ID of the account user who owns peers registered with this key. Defaults to the authenticated user; only administrators and owners may set a different user.
+	OwnerUserId *string `json:"owner_user_id,omitempty"`
+
 	// Type Setup key type, one-off for single time usage and reusable
 	Type string `json:"type"`
 
@@ -5680,6 +5683,9 @@ type SetupKey struct {
 	// Name Setup key name identifier
 	Name string `json:"name"`
 
+	// OwnerUserId ID of the user who created the setup key and owns peers registered with it
+	OwnerUserId *string `json:"owner_user_id,omitempty"`
+
 	// Revoked Setup key revocation status
 	Revoked bool `json:"revoked"`
 
@@ -5724,6 +5730,9 @@ type SetupKeyBase struct {
 
 	// Name Setup key name identifier
 	Name string `json:"name"`
+
+	// OwnerUserId ID of the user who created the setup key and owns peers registered with it
+	OwnerUserId *string `json:"owner_user_id,omitempty"`
 
 	// Revoked Setup key revocation status
 	Revoked bool `json:"revoked"`
@@ -5772,6 +5781,9 @@ type SetupKeyClear struct {
 
 	// Name Setup key name identifier
 	Name string `json:"name"`
+
+	// OwnerUserId ID of the user who created the setup key and owns peers registered with it
+	OwnerUserId *string `json:"owner_user_id,omitempty"`
 
 	// Revoked Setup key revocation status
 	Revoked bool `json:"revoked"`

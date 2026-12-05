@@ -12,10 +12,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/netbirdio/netbird/management/server/activity"
+	nbpeer "github.com/netbirdio/netbird/management/server/peer"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
+	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 func TestDefaultAccountManager_SaveSetupKey(t *testing.T) {
@@ -497,4 +500,81 @@ func TestDefaultAccountManager_CreateSetupKey_ShouldNotAllowToUpdateRevokedKey(t
 	_, err = manager.SaveSetupKey(context.Background(), account.Id, updateKey, userID)
 	assert.Error(t, err, "should not allow to update revoked key")
 
+}
+
+func TestCreateSetupKeyOwner(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-owner-account", creatorID, "")
+	require.NoError(t, err)
+
+	owner := types.NewOwnerUser("target_owner", "owner@example.com", "Target Owner")
+	owner.AccountID = account.Id
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	otherAccount, err := createAccount(manager, "other-account", "other_creator", "")
+	require.NoError(t, err)
+
+	t.Run("defaults owner to creator", func(t *testing.T) {
+		key, err := manager.CreateSetupKey(ctx, account.Id, "default-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false)
+		require.NoError(t, err)
+
+		assert.Equal(t, creatorID, key.OwnerUserID, "creator should own the key when no owner is given")
+	})
+
+	t.Run("stores provided owner", func(t *testing.T) {
+		key, err := manager.CreateSetupKey(ctx, account.Id, "explicit-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+		require.NoError(t, err)
+
+		assert.Equal(t, owner.Id, key.OwnerUserID, "provided owner should be stored on the key")
+
+		stored, err := manager.GetSetupKey(ctx, account.Id, creatorID, key.Id)
+		require.NoError(t, err)
+		assert.Equal(t, owner.Id, stored.OwnerUserID, "owner should be persisted")
+	})
+
+	t.Run("rejects owner from another account", func(t *testing.T) {
+		_, err := manager.CreateSetupKey(ctx, account.Id, "foreign-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, otherAccount.CreatedBy)
+		require.Error(t, err)
+		errStatus, ok := status.FromError(err)
+		require.True(t, ok, "expected a status error")
+		assert.Equal(t, status.InvalidArgument, errStatus.Type())
+	})
+}
+
+func TestAddPeerWithSetupKeyAssignsOwner(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-peer-owner-account", creatorID, "domain.com")
+	require.NoError(t, err)
+
+	owner := types.NewOwnerUser("peer_owner", "owner@example.com", "Peer Owner")
+	owner.AccountID = account.Id
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	key, err := manager.CreateSetupKey(ctx, account.Id, "owned-peer-key", types.SetupKeyReusable,
+		time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+	require.NoError(t, err)
+
+	peerKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+
+	addedPeer, _, _, _, err := manager.AddPeer(ctx, "", key.Key, "", &nbpeer.Peer{
+		Key:  peerKey.PublicKey().String(),
+		Meta: nbpeer.PeerSystemMeta{Hostname: "owned-peer"},
+	}, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, owner.Id, addedPeer.UserID, "peer registered with a setup key should inherit the key owner")
+	assert.False(t, addedPeer.LoginExpirationEnabled, "login expiration stays disabled for setup-key peers")
+	assert.False(t, addedPeer.InactivityExpirationEnabled, "inactivity expiration stays disabled for setup-key peers")
 }

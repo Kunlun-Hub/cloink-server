@@ -53,8 +53,16 @@ type SetupKeyUpdateOperation struct {
 
 // CreateSetupKey generates a new setup key with a given name, type, list of groups IDs to auto-assign to peers registered with this key,
 // and adds it to the specified account. A list of autoGroups IDs can be empty.
+// The optional ownerUserID attributes peers registered with the key to another
+// account user; when omitted the authenticated creator becomes the owner.
 func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID string, keyName string, keyType types.SetupKeyType,
-	expiresIn time.Duration, autoGroups []string, usageLimit int, userID string, ephemeral bool, allowExtraDNSLabels bool) (*types.SetupKey, error) {
+	expiresIn time.Duration, autoGroups []string, usageLimit int, userID string, ephemeral bool, allowExtraDNSLabels bool,
+	ownerUserID ...string) (*types.SetupKey, error) {
+
+	owner := userID
+	if len(ownerUserID) > 0 && ownerUserID[0] != "" {
+		owner = ownerUserID[0]
+	}
 
 	allowed, ctx, err := am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.SetupKeys, operations.Create)
 	if err != nil {
@@ -62,6 +70,17 @@ func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID s
 	}
 	if !allowed {
 		return nil, status.NewPermissionDeniedError()
+	}
+
+	// Choosing a different owner is an administrative action.
+	if owner != userID {
+		allowed, ctx, err = am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Users, operations.Update)
+		if err != nil {
+			return nil, status.NewPermissionValidationError(err)
+		}
+		if !allowed {
+			return nil, status.NewPermissionDeniedError()
+		}
 	}
 
 	var setupKey *types.SetupKey
@@ -73,8 +92,13 @@ func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID s
 			return status.Errorf(status.InvalidArgument, "invalid auto groups: %v", err)
 		}
 
+		if err = validateSetupKeyOwner(ctx, transaction, accountID, owner); err != nil {
+			return err
+		}
+
 		setupKey, plainKey = types.GenerateSetupKey(keyName, keyType, expiresIn, autoGroups, usageLimit, ephemeral, allowExtraDNSLabels)
 		setupKey.AccountID = accountID
+		setupKey.OwnerUserID = owner
 
 		events := am.prepareSetupKeyEvents(ctx, transaction, accountID, userID, autoGroups, nil, setupKey)
 		eventsToStore = append(eventsToStore, events...)
@@ -240,6 +264,26 @@ func validateSetupKeyAutoGroups(ctx context.Context, transaction store.Store, ac
 		if group.IsGroupAll() {
 			return status.Errorf(status.InvalidArgument, "can't add 'All' group to the setup key")
 		}
+	}
+
+	return nil
+}
+
+func validateSetupKeyOwner(ctx context.Context, transaction store.Store, accountID, ownerUserID string) error {
+	if ownerUserID == "" {
+		return nil
+	}
+
+	owner, err := transaction.GetUserByUserID(ctx, store.LockingStrengthNone, ownerUserID)
+	if err != nil {
+		if errStatus, ok := status.FromError(err); ok && errStatus.Type() == status.NotFound {
+			return status.Errorf(status.InvalidArgument, "owner user not found: %s", ownerUserID)
+		}
+		return err
+	}
+
+	if owner.AccountID != accountID {
+		return status.Errorf(status.InvalidArgument, "owner user does not belong to the account")
 	}
 
 	return nil
