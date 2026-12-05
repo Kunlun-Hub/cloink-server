@@ -1,0 +1,41 @@
+# Combined Cloink Server 配置模板.
+# ./render.sh 会用 .env 与 secrets.env 替换 __PLACEHOLDER__ 后写入 config.yaml.
+#
+# 与 infrastructure_files/getting-started.sh 生成的配置形状一致, 差异只有:
+#   - 对外地址带 :8443 (公网 80/443 不可用)
+#   - TLS 在 Traefik 终止, 本服务内部监听明文 :80
+#   - 通过 trustedHTTPProxiesCount 信任前置的 Traefik
+
+server:
+  listenAddress: ":80"
+  exposedAddress: "https://__DOMAIN__:__PUBLIC_PORT__"
+  stunPorts:
+    - __STUN_PORT__
+  metricsPort: 9090
+  healthcheckAddress: ":9000"
+  logLevel: "__LOG_LEVEL__"
+  logFile: "console"
+
+  authSecret: "__AUTH_SECRET__"
+  dataDir: "/var/lib/netbird"
+
+  auth:
+    issuer: "https://__DOMAIN__:__PUBLIC_PORT__/oauth2"
+    signKeyRefreshEnabled: true
+    sessionCookieEncryptionKey: "__SESSION_COOKIE_ENCRYPTION_KEY__"
+    dashboardRedirectURIs:
+      - "https://__DOMAIN__:__PUBLIC_PORT__/nb-auth"
+      - "https://__DOMAIN__:__PUBLIC_PORT__/nb-silent-auth"
+    cliRedirectURIs:
+      - "http://localhost:53000/"
+
+  reverseProxy:
+    # 容器前面只有 Traefik 一跳; 按位置信任 X-Forwarded-* 并据此还原客户端 IP.
+    trustedHTTPProxiesCount: 1
+
+  store:
+    engine: "sqlite"
+    encryptionKey: "__STORE_ENCRYPTION_KEY__"
+
+  disableAnonymousMetrics: true
+  disableGeoliteUpdate: false

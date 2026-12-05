@@ -1,0 +1,9 @@
+# 运行时生成 / 含密钥, 不提交
+.env
+secrets.env
+config.yaml
+dashboard.env
+certs/
+traefik/traefik.yml
+traefik/dynamic.yml
+.rollback/
