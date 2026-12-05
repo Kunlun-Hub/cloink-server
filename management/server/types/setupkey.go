@@ -34,6 +34,7 @@ type SetupKey struct {
 	Id string
 	// AccountID is a reference to Account that this object belongs
 	AccountID string `json:"-" gorm:"index"`
+	// CLOINK: setupkey-owner — cloink customization, keep on upstream sync.
 	// OwnerUserID is the account user who created the key. Peers registered with
 	// this key are attributed to them.
 	OwnerUserID string `json:"owner_user_id,omitempty"`
@@ -71,6 +72,7 @@ func (key *SetupKey) Copy() *SetupKey {
 	return &SetupKey{
 		Id:                  key.Id,
 		AccountID:           key.AccountID,
+		// CLOINK: setupkey-owner — keep copying the owner on upstream sync.
 		OwnerUserID:         key.OwnerUserID,
 		Key:                 key.Key,
 		KeySecret:           key.KeySecret,
