@@ -31,6 +31,7 @@ type ExternalCacheManager nbcache.UserDataCache
 type Manager interface {
 	GetOrCreateAccountByUser(ctx context.Context, userAuth auth.UserAuth) (*types.Account, error)
 	GetAccount(ctx context.Context, accountID string) (*types.Account, error)
+	// CLOINK: setupkey-owner — optional trailing ownerUserID, keep in sync with DefaultAccountManager.
 	CreateSetupKey(ctx context.Context, accountID string, keyName string, keyType types.SetupKeyType, expiresIn time.Duration,
 		autoGroups []string, usageLimit int, userID string, ephemeral bool, allowExtraDNSLabels bool, ownerUserID ...string) (*types.SetupKey, error)
 	SaveSetupKey(ctx context.Context, accountID string, key *types.SetupKey, userID string) (*types.SetupKey, error)

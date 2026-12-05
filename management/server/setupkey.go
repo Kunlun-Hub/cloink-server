@@ -51,6 +51,7 @@ type SetupKeyUpdateOperation struct {
 	Values []string
 }
 
+// CLOINK: setupkey-owner — cloink customization, keep on upstream sync.
 // CreateSetupKey generates a new setup key with a given name, type, list of groups IDs to auto-assign to peers registered with this key,
 // and adds it to the specified account. A list of autoGroups IDs can be empty.
 // The optional ownerUserID attributes peers registered with the key to another
@@ -59,6 +60,7 @@ func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID s
 	expiresIn time.Duration, autoGroups []string, usageLimit int, userID string, ephemeral bool, allowExtraDNSLabels bool,
 	ownerUserID ...string) (*types.SetupKey, error) {
 
+	// CLOINK: setupkey-owner — default the owner to the authenticated creator.
 	owner := userID
 	if len(ownerUserID) > 0 && ownerUserID[0] != "" {
 		owner = ownerUserID[0]
@@ -72,7 +74,7 @@ func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID s
 		return nil, status.NewPermissionDeniedError()
 	}
 
-	// Choosing a different owner is an administrative action.
+	// CLOINK: setupkey-owner — choosing another owner is an administrative action.
 	if owner != userID {
 		allowed, ctx, err = am.permissionsManager.ValidateUserPermissions(ctx, accountID, userID, modules.Users, operations.Update)
 		if err != nil {
@@ -92,6 +94,7 @@ func (am *DefaultAccountManager) CreateSetupKey(ctx context.Context, accountID s
 			return status.Errorf(status.InvalidArgument, "invalid auto groups: %v", err)
 		}
 
+		// CLOINK: setupkey-owner — validate the requested owner belongs to the account.
 		if err = validateSetupKeyOwner(ctx, transaction, accountID, owner); err != nil {
 			return err
 		}
@@ -269,6 +272,7 @@ func validateSetupKeyAutoGroups(ctx context.Context, transaction store.Store, ac
 	return nil
 }
 
+// CLOINK: setupkey-owner — cloink-only helper validating the requested owner.
 func validateSetupKeyOwner(ctx context.Context, transaction store.Store, accountID, ownerUserID string) error {
 	if ownerUserID == "" {
 		return nil
