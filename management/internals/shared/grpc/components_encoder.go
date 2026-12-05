@@ -256,14 +256,17 @@ func (e *componentEncoder) encodePolicies(policies []*nmdata.Policy) []*proto.Po
 // encodePolicyRule maps a single PolicyRule under pol to a PolicyCompact entry.
 func (e *componentEncoder) encodePolicyRule(pol *nmdata.Policy, r *nmdata.PolicyRule) *proto.PolicyCompact {
 	return &proto.PolicyCompact{
-		Id:                    pol.PublicID,
-		Action:                networkmap.GetProtoAction(string(r.Action)),
-		Protocol:              networkmap.GetProtoProtocol(string(r.Protocol)),
-		Bidirectional:         r.Bidirectional,
-		Ports:                 portsToUint32(r.Ports),
-		PortRanges:            portRangesToProto(r.PortRanges),
-		SourceGroupIds:        e.groupPublicXids(r.Sources),
-		DestinationGroupIds:   e.groupPublicXids(r.Destinations),
+		Id:                  pol.PublicID,
+		Action:              networkmap.GetProtoAction(string(r.Action)),
+		Protocol:            networkmap.GetProtoProtocol(string(r.Protocol)),
+		Bidirectional:       r.Bidirectional,
+		Ports:               portsToUint32(r.Ports),
+		PortRanges:          portRangesToProto(r.PortRanges),
+		SourceGroupIds:      e.groupPublicXids(r.Sources),
+		DestinationGroupIds: e.groupPublicXids(r.Destinations),
+		// CLOINK: user-acl — ship user scopes so the client resolves the same peers.
+		SourceUserIds:         r.SourcesUsers,
+		DestinationUserIds:    r.DestinationsUsers,
 		AuthorizedUser:        r.AuthorizedUser,
 		AuthorizedGroups:      e.encodeAuthorizedGroups(r.AuthorizedGroups),
 		SessionPubKey:         r.SessionPubKey,
@@ -741,10 +744,12 @@ func toAccountNetwork(n *nmdata.Network) *proto.AccountNetwork {
 
 func toPeerCompact(p *nmdata.Peer) *proto.PeerCompact {
 	pc := &proto.PeerCompact{
-		WgPubKey:               decodeWgKey(p.Key),
-		SshPubKey:              []byte(p.SSHKey),
-		DnsLabel:               p.DNSLabel,
-		AgentVersion:           p.Meta.WtVersion,
+		WgPubKey:     decodeWgKey(p.Key),
+		SshPubKey:    []byte(p.SSHKey),
+		DnsLabel:     p.DNSLabel,
+		AgentVersion: p.Meta.WtVersion,
+		// CLOINK: user-acl — the client needs the owner to resolve user-scoped rules.
+		UserId:                 p.UserID,
 		AddedWithSsoLogin:      p.UserID != "",
 		LoginExpirationEnabled: p.LoginExpirationEnabled,
 		SshEnabled:             p.SSHEnabled,

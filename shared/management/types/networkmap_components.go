@@ -271,8 +271,8 @@ func (c *NetworkMapComponents) applyPolicyRule(
 	generateResources func(*nmdata.PolicyRule, []*nmdata.Peer, int),
 	state *PeerConnResolveState,
 ) {
-	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, targetPeerID, sourcePostureChecks)
-	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, targetPeerID, nil)
+	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, rule.SourcesUsers, targetPeerID, sourcePostureChecks)
+	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, rule.DestinationsUsers, targetPeerID, nil)
 
 	cb := RuleAuthCallbacks{
 		CollectSSHUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
@@ -290,13 +290,15 @@ func (c *NetworkMapComponents) applyPolicyRule(
 func (c *NetworkMapComponents) resolveRuleEndpoint(
 	resource nmdata.Resource,
 	groups []string,
+	users []string,
 	peerID string,
 	postureChecks []string,
 ) ([]*nmdata.Peer, bool) {
 	if resource.Type == string(ResourceTypePeer) && resource.ID != "" {
 		return c.getPeerFromResource(resource, peerID, postureChecks)
 	}
-	return c.getAllPeersFromGroups(groups, peerID, postureChecks)
+	// CLOINK: user-acl — union group members with the peers owned by the users.
+	return c.getAllPeersFromGroups(groups, users, peerID, postureChecks)
 }
 
 // collectAuthorizedUsers populates the target map with authorized user mappings from the rule.
@@ -395,8 +397,47 @@ func (c *NetworkMapComponents) connResourcesGenerator(targetPeer *nmdata.Peer) (
 		}
 }
 
-func (c *NetworkMapComponents) getAllPeersFromGroups(groups []string, peerID string, sourcePostureChecksIDs []string) ([]*nmdata.Peer, bool) {
-	return c.filterPolicyPeers(c.getUniquePeerIDsFromGroupsIDs(groups), peerID, sourcePostureChecksIDs)
+func (c *NetworkMapComponents) getAllPeersFromGroups(groups, users []string, peerID string, sourcePostureChecksIDs []string) ([]*nmdata.Peer, bool) {
+	return c.filterPolicyPeers(c.getUniquePeerIDsFromGroupsAndUsers(groups, users), peerID, sourcePostureChecksIDs)
+}
+
+// getUniquePeerIDsFromGroupsAndUsers unions group members with the peers owned by
+// the given account users. CLOINK: user-acl.
+func (c *NetworkMapComponents) getUniquePeerIDsFromGroupsAndUsers(groups, users []string) []string {
+	peerIDs := c.getUniquePeerIDsFromGroupsIDs(groups)
+	userSet := make(map[string]struct{}, len(users))
+	for _, userID := range users {
+		if userID != "" {
+			userSet[userID] = struct{}{}
+		}
+	}
+	if len(userSet) == 0 {
+		return peerIDs
+	}
+
+	seen := make(map[string]struct{}, len(peerIDs))
+	ids := make([]string, 0, len(peerIDs))
+	for _, peerID := range peerIDs {
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	for peerID, peer := range c.Peers {
+		if peer == nil || peer.UserID == "" {
+			continue
+		}
+		if _, ok := userSet[peer.UserID]; !ok {
+			continue
+		}
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	return ids
 }
 
 // getPeerFromResource resolves a rule side that names a peer directly. The peer is

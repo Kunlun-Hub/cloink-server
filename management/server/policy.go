@@ -216,11 +216,54 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 		policy.Rules[i] = ruleCopy
 	}
 
+	// CLOINK: user-acl — reject unknown user IDs instead of silently dropping them.
+	if err = validatePolicyUsers(ctx, transaction, accountID, policy); err != nil {
+		return nil, err
+	}
+
 	if policy.SourcePostureChecks != nil {
 		policy.SourcePostureChecks = getValidPostureCheckIDs(postureChecks, policy.SourcePostureChecks)
 	}
 
 	return existingPolicy, nil
+}
+
+// validatePolicyUsers checks that every user named as a rule source or destination
+// belongs to the account. CLOINK: user-acl.
+func validatePolicyUsers(ctx context.Context, transaction store.Store, accountID string, policy *types.Policy) error {
+	needed := false
+	for _, rule := range policy.Rules {
+		if len(rule.SourcesUsers) > 0 || len(rule.DestinationsUsers) > 0 {
+			needed = true
+			break
+		}
+	}
+	if !needed {
+		return nil
+	}
+
+	users, err := transaction.GetAccountUsers(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return err
+	}
+	validUsers := make(map[string]struct{}, len(users))
+	for _, user := range users {
+		validUsers[user.Id] = struct{}{}
+	}
+
+	for _, rule := range policy.Rules {
+		for _, userID := range rule.SourcesUsers {
+			if _, ok := validUsers[userID]; !ok {
+				return status.Errorf(status.BadRequest, "invalid source user ID: %s", userID)
+			}
+		}
+		for _, userID := range rule.DestinationsUsers {
+			if _, ok := validUsers[userID]; !ok {
+				return status.Errorf(status.BadRequest, "invalid destination user ID: %s", userID)
+			}
+		}
+	}
+	return nil
 }
 
 // getValidPostureCheckIDs filters and returns only the valid posture check IDs from the provided list.

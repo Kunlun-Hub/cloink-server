@@ -17,6 +17,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 func TestAccount_getPeersByPolicy(t *testing.T) {
@@ -1458,4 +1459,43 @@ func TestPolicyAccountPeersUpdate(t *testing.T) {
 		})
 
 	})
+}
+
+func TestSavePolicy_UserListsValidatedAgainstAccount(t *testing.T) {
+	ctx := context.Background()
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	account, err := createAccount(manager, "user_acl_account", "owner", "")
+	require.NoError(t, err)
+
+	users, err := manager.Store.GetAccountUsers(ctx, store.LockingStrengthNone, account.Id)
+	require.NoError(t, err)
+	require.NotEmpty(t, users)
+
+	validUser := users[0].Id
+	policy := func(userID string) *types.Policy {
+		return &types.Policy{
+			Name:    "User ACL",
+			Enabled: true,
+			Rules: []*types.PolicyRule{{
+				Name:          "User sources",
+				Enabled:       true,
+				Action:        types.PolicyTrafficActionAccept,
+				Protocol:      types.PolicyRuleProtocolALL,
+				SourcesUsers:  []string{userID},
+				Bidirectional: false,
+			}},
+		}
+	}
+
+	_, err = manager.SavePolicy(ctx, account.Id, validUser, policy(validUser), true)
+	require.NoError(t, err, "an account user should be accepted")
+
+	_, err = manager.SavePolicy(ctx, account.Id, validUser, policy("unknown-user"), true)
+	require.Error(t, err, "an unknown user ID should be rejected")
+	assert.Contains(t, err.Error(), "invalid source user ID")
+	errStatus, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, status.BadRequest, errStatus.Type(), "unknown user IDs must surface as HTTP 400")
 }

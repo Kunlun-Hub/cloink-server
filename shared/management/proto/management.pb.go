@@ -5723,7 +5723,11 @@ type PeerCompact struct {
 	// Mirror of types.Peer.Status.LoginExpired. A flagged peer is expired
 	// regardless of last_login_unix_nano and the account's expiration settings,
 	// so the local peer's Calculate() lists it among the offline peers.
-	LoginExpired  bool `protobuf:"varint,15,opt,name=login_expired,json=loginExpired,proto3" json:"login_expired,omitempty"`
+	LoginExpired bool `protobuf:"varint,15,opt,name=login_expired,json=loginExpired,proto3" json:"login_expired,omitempty"`
+	// CLOINK: user-acl — account user ID owning the peer, so the client can
+	// resolve PolicyCompact.source_user_ids / destination_user_ids. Empty for
+	// peers registered without a user.
+	UserId        string `protobuf:"bytes,16,opt,name=user_id,json=userId,proto3" json:"user_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -5863,6 +5867,13 @@ func (x *PeerCompact) GetLoginExpired() bool {
 	return false
 }
 
+func (x *PeerCompact) GetUserId() string {
+	if x != nil {
+		return x.UserId
+	}
+	return ""
+}
+
 // PolicyCompact is the compact form of a policy rule. Group references use
 // the public_ids; the client resolves
 // them against NetworkMapComponentsFull.groups. Direction is derived per-peer
@@ -5914,6 +5925,11 @@ type PolicyCompact struct {
 	// authorizer accepts a client on.
 	SessionPubKey      string `protobuf:"bytes,14,opt,name=session_pub_key,json=sessionPubKey,proto3" json:"session_pub_key,omitempty"`
 	SessionDisplayName string `protobuf:"bytes,15,opt,name=session_display_name,json=sessionDisplayName,proto3" json:"session_display_name,omitempty"`
+	// CLOINK: user-acl — account user IDs named on each rule side. Calculate()
+	// unions the peers owned by these users (PeerCompact.user_id) with the
+	// group-resolved peers; a peer with an empty user_id never matches.
+	SourceUserIds      []string `protobuf:"bytes,16,rep,name=source_user_ids,json=sourceUserIds,proto3" json:"source_user_ids,omitempty"`
+	DestinationUserIds []string `protobuf:"bytes,17,rep,name=destination_user_ids,json=destinationUserIds,proto3" json:"destination_user_ids,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -6051,6 +6067,20 @@ func (x *PolicyCompact) GetSessionDisplayName() string {
 		return x.SessionDisplayName
 	}
 	return ""
+}
+
+func (x *PolicyCompact) GetSourceUserIds() []string {
+	if x != nil {
+		return x.SourceUserIds
+	}
+	return nil
+}
+
+func (x *PolicyCompact) GetDestinationUserIds() []string {
+	if x != nil {
+		return x.DestinationUserIds
+	}
+	return nil
 }
 
 // ResourceCompact mirrors types.Resource. Used by PolicyCompact to carry
@@ -7555,7 +7585,7 @@ const file_management_proto_rawDesc = "" +
 	"\vnet_v6_cidr\x18\x03 \x01(\tR\tnetV6Cidr\x12\x10\n" +
 	"\x03dns\x18\x04 \x01(\tR\x03dns\x12\x16\n" +
 	"\x06serial\x18\x05 \x01(\x04R\x06serial\"!\n" +
-	"\x19NetworkMapComponentsDeltaJ\x04\b\x01\x10e\"\xc7\x04\n" +
+	"\x19NetworkMapComponentsDeltaJ\x04\b\x01\x10e\"\xe0\x04\n" +
 	"\vPeerCompact\x12\x1c\n" +
 	"\n" +
 	"wg_pub_key\x18\x01 \x01(\fR\bwgPubKey\x12\x0e\n" +
@@ -7574,7 +7604,8 @@ const file_management_proto_rawDesc = "" +
 	"\x18supports_source_prefixes\x18\f \x01(\bR\x16supportsSourcePrefixes\x12,\n" +
 	"\x12server_ssh_allowed\x18\r \x01(\bR\x10serverSshAllowed\x12%\n" +
 	"\x0eproxy_embedded\x18\x0e \x01(\bR\rproxyEmbedded\x12#\n" +
-	"\rlogin_expired\x18\x0f \x01(\bR\floginExpired\"\xeb\x06\n" +
+	"\rlogin_expired\x18\x0f \x01(\bR\floginExpired\x12\x17\n" +
+	"\auser_id\x18\x10 \x01(\tR\x06userId\"\xc5\a\n" +
 	"\rPolicyCompact\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12.\n" +
 	"\x06action\x18\x02 \x01(\x0e2\x16.management.RuleActionR\x06action\x124\n" +
@@ -7592,7 +7623,9 @@ const file_management_proto_rawDesc = "" +
 	"\x14destination_resource\x18\f \x01(\v2\x1b.management.ResourceCompactR\x13destinationResource\x127\n" +
 	"\x18source_posture_check_ids\x18\r \x03(\tR\x15sourcePostureCheckIds\x12&\n" +
 	"\x0fsession_pub_key\x18\x0e \x01(\tR\rsessionPubKey\x120\n" +
-	"\x14session_display_name\x18\x0f \x01(\tR\x12sessionDisplayName\x1a]\n" +
+	"\x14session_display_name\x18\x0f \x01(\tR\x12sessionDisplayName\x12&\n" +
+	"\x0fsource_user_ids\x18\x10 \x03(\tR\rsourceUserIds\x120\n" +
+	"\x14destination_user_ids\x18\x11 \x03(\tR\x12destinationUserIds\x1a]\n" +
 	"\x15AuthorizedGroupsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12.\n" +
 	"\x05value\x18\x02 \x01(\v2\x18.management.UserNameListR\x05value:\x028\x01\"\x80\x01\n" +
