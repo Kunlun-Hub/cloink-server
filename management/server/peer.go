@@ -782,7 +782,8 @@ func (am *DefaultAccountManager) handleSetupKeyAddedPeer(ctx context.Context, en
 
 	opEvent.InitiatorID = sk.Id
 	opEvent.Activity = activity.PeerAddedWithSetupKey
-	config.GroupsToAdd = sk.AutoGroups
+	// CLOINK: setupkey-owner-autogroups — inherit owner auto groups too.
+	config.GroupsToAdd = am.setupKeyGroupsToAdd(ctx, sk)
 	config.Ephemeral = sk.Ephemeral
 	config.SetupKeyID = sk.Id
 	config.SetupKeyName = sk.Name
@@ -794,6 +795,47 @@ func (am *DefaultAccountManager) handleSetupKeyAddedPeer(ctx context.Context, en
 	config.OwnerUserID = sk.OwnerUserID
 
 	return nil
+}
+
+// setupKeyGroupsToAdd merges the setup key's auto groups with the auto groups
+// of its owner, preserving order and dropping duplicates. A missing owner, a
+// lookup failure, or an owner from another account leaves just the key's own
+// groups: attribution is best effort and must never block registration.
+func (am *DefaultAccountManager) setupKeyGroupsToAdd(ctx context.Context, sk *types.SetupKey) []string {
+	// CLOINK: setupkey-owner-autogroups — union key and owner groups, stable order.
+	groups := make([]string, 0, len(sk.AutoGroups))
+	seen := make(map[string]struct{}, len(sk.AutoGroups))
+	for _, groupID := range sk.AutoGroups {
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		groups = append(groups, groupID)
+	}
+
+	if sk.OwnerUserID == "" {
+		return groups
+	}
+
+	owner, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, sk.OwnerUserID)
+	if err != nil {
+		log.WithContext(ctx).Debugf("setup key %s owner %s not resolved, using key groups: %v", sk.Id, sk.OwnerUserID, err)
+		return groups
+	}
+	if owner.AccountID != sk.AccountID {
+		log.WithContext(ctx).Debugf("setup key %s owner %s belongs to another account, using key auto groups only", sk.Id, sk.OwnerUserID)
+		return groups
+	}
+
+	for _, groupID := range owner.AutoGroups {
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		groups = append(groups, groupID)
+	}
+
+	return groups
 }
 
 // AddPeer adds a new peer to the Store.
