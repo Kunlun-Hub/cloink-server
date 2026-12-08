@@ -12,17 +12,18 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/netbirdio/netbird/management/server/activity"
+	nbpeer "github.com/netbirdio/netbird/management/server/peer"
+	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
 	"github.com/netbirdio/netbird/shared/auth"
+	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 func TestDefaultAccountManager_SaveSetupKey(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
@@ -94,10 +95,7 @@ func TestDefaultAccountManager_SaveSetupKey(t *testing.T) {
 }
 
 func TestDefaultAccountManager_CreateSetupKey(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
@@ -199,10 +197,7 @@ func TestDefaultAccountManager_CreateSetupKey(t *testing.T) {
 }
 
 func TestGetSetupKeys(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
@@ -472,10 +467,7 @@ func TestSetupKeyAccountPeersUpdate(t *testing.T) {
 }
 
 func TestDefaultAccountManager_CreateSetupKey_ShouldNotAllowToUpdateRevokedKey(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
@@ -497,4 +489,203 @@ func TestDefaultAccountManager_CreateSetupKey_ShouldNotAllowToUpdateRevokedKey(t
 	_, err = manager.SaveSetupKey(context.Background(), account.Id, updateKey, userID)
 	assert.Error(t, err, "should not allow to update revoked key")
 
+}
+
+func TestCreateSetupKeyOwner(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-owner-account", creatorID, "")
+	require.NoError(t, err)
+
+	owner := types.NewOwnerUser("target_owner", "owner@example.com", "Target Owner")
+	owner.AccountID = account.Id
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	otherAccount, err := createAccount(manager, "other-account", "other_creator", "")
+	require.NoError(t, err)
+
+	t.Run("defaults owner to creator", func(t *testing.T) {
+		key, err := manager.CreateSetupKey(ctx, account.Id, "default-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false)
+		require.NoError(t, err)
+
+		assert.Equal(t, creatorID, key.OwnerUserID, "creator should own the key when no owner is given")
+	})
+
+	t.Run("stores provided owner", func(t *testing.T) {
+		key, err := manager.CreateSetupKey(ctx, account.Id, "explicit-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+		require.NoError(t, err)
+
+		assert.Equal(t, owner.Id, key.OwnerUserID, "provided owner should be stored on the key")
+
+		stored, err := manager.GetSetupKey(ctx, account.Id, creatorID, key.Id)
+		require.NoError(t, err)
+		assert.Equal(t, owner.Id, stored.OwnerUserID, "owner should be persisted")
+	})
+
+	t.Run("rejects owner from another account", func(t *testing.T) {
+		_, err := manager.CreateSetupKey(ctx, account.Id, "foreign-owner", types.SetupKeyReusable,
+			time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, otherAccount.CreatedBy)
+		require.Error(t, err)
+		errStatus, ok := status.FromError(err)
+		require.True(t, ok, "expected a status error")
+		assert.Equal(t, status.InvalidArgument, errStatus.Type())
+	})
+}
+
+func TestAddPeerWithSetupKeyAssignsOwner(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-peer-owner-account", creatorID, "domain.com")
+	require.NoError(t, err)
+
+	owner := types.NewOwnerUser("peer_owner", "owner@example.com", "Peer Owner")
+	owner.AccountID = account.Id
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	key, err := manager.CreateSetupKey(ctx, account.Id, "owned-peer-key", types.SetupKeyReusable,
+		time.Hour, nil, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+	require.NoError(t, err)
+
+	peerKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+
+	addedPeer, _, _, _, err := manager.AddPeer(ctx, "", key.Key, "", &nbpeer.Peer{
+		Key:  peerKey.PublicKey().String(),
+		Meta: nbpeer.PeerSystemMeta{Hostname: "owned-peer"},
+	}, false)
+	require.NoError(t, err)
+
+	assert.Equal(t, owner.Id, addedPeer.UserID, "peer registered with a setup key should inherit the key owner")
+	assert.False(t, addedPeer.LoginExpirationEnabled, "login expiration stays disabled for setup-key peers")
+	assert.False(t, addedPeer.InactivityExpirationEnabled, "inactivity expiration stays disabled for setup-key peers")
+}
+
+func peerGroupIDs(t *testing.T, manager *DefaultAccountManager, accountID, peerID string) []string {
+	t.Helper()
+
+	groups, err := manager.Store.GetPeerGroups(context.Background(), store.LockingStrengthNone, accountID, peerID)
+	require.NoError(t, err)
+
+	ids := make([]string, 0, len(groups))
+	for _, group := range groups {
+		ids = append(ids, group.ID)
+	}
+	return ids
+}
+
+func assertGroupMembershipOnce(t *testing.T, groupIDs []string, want ...string) {
+	t.Helper()
+
+	for _, groupID := range want {
+		count := 0
+		for _, id := range groupIDs {
+			if id == groupID {
+				count++
+			}
+		}
+		assert.Equal(t, 1, count, "peer should be in group %s exactly once", groupID)
+	}
+}
+
+func TestAddPeerWithSetupKeyInheritsOwnerAutoGroups(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-autogroups-account", creatorID, "domain.com")
+	require.NoError(t, err)
+
+	keyGroup := &types.Group{ID: "key-group", Name: "key-group"}
+	sharedGroup := &types.Group{ID: "shared-group", Name: "shared-group"}
+	ownerGroup := &types.Group{ID: "owner-group", Name: "owner-group"}
+	for _, group := range []*types.Group{keyGroup, sharedGroup, ownerGroup} {
+		require.NoError(t, manager.CreateGroup(ctx, account.Id, creatorID, group))
+	}
+
+	owner := types.NewOwnerUser("autogroup_owner", "owner@example.com", "Auto Group Owner")
+	owner.AccountID = account.Id
+	owner.AutoGroups = []string{sharedGroup.ID, ownerGroup.ID}
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	key, err := manager.CreateSetupKey(ctx, account.Id, "autogroup-key", types.SetupKeyReusable,
+		time.Hour, []string{keyGroup.ID, sharedGroup.ID}, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+	require.NoError(t, err)
+
+	peerKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	addedPeer, _, _, _, err := manager.AddPeer(ctx, "", key.Key, "", &nbpeer.Peer{
+		Key:  peerKey.PublicKey().String(),
+		Meta: nbpeer.PeerSystemMeta{Hostname: "autogroup-peer"},
+	}, false)
+	require.NoError(t, err)
+	assert.Equal(t, owner.Id, addedPeer.UserID)
+
+	assertGroupMembershipOnce(t, peerGroupIDs(t, manager, account.Id, addedPeer.ID), keyGroup.ID, sharedGroup.ID, ownerGroup.ID)
+
+	// The attributed peer must keep following later changes to the owner's auto groups.
+	storedAccount, err := manager.Store.GetAccount(ctx, account.Id)
+	require.NoError(t, err)
+	storedAccount.Settings.GroupsPropagationEnabled = true
+	require.NoError(t, manager.Store.SaveAccount(ctx, storedAccount))
+
+	laterGroup := &types.Group{ID: "later-group", Name: "later-group"}
+	require.NoError(t, manager.CreateGroup(ctx, account.Id, creatorID, laterGroup))
+
+	_, err = manager.SaveUser(ctx, account.Id, activity.SystemInitiator, &types.User{
+		Id:         owner.Id,
+		AccountID:  account.Id,
+		Role:       owner.Role,
+		AutoGroups: []string{sharedGroup.ID, ownerGroup.ID, laterGroup.ID},
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, peerGroupIDs(t, manager, account.Id, addedPeer.ID), laterGroup.ID,
+		"later auto group changes should reach peers attributed to the owner")
+}
+
+func TestAddPeerWithSetupKeyUsesKeyGroupsWhenOwnerMissing(t *testing.T) {
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	creatorID := "account_creator"
+	account, err := createAccount(manager, "setup-key-missing-owner-account", creatorID, "domain.com")
+	require.NoError(t, err)
+
+	keyGroup := &types.Group{ID: "missing-owner-key-group", Name: "missing-owner-key-group"}
+	ownerGroup := &types.Group{ID: "missing-owner-owner-group", Name: "missing-owner-owner-group"}
+	for _, group := range []*types.Group{keyGroup, ownerGroup} {
+		require.NoError(t, manager.CreateGroup(ctx, account.Id, creatorID, group))
+	}
+
+	owner := types.NewOwnerUser("missing_owner", "missing@example.com", "Missing Owner")
+	owner.AccountID = account.Id
+	owner.AutoGroups = []string{ownerGroup.ID}
+	require.NoError(t, manager.Store.SaveUser(ctx, owner))
+
+	key, err := manager.CreateSetupKey(ctx, account.Id, "missing-owner-key", types.SetupKeyReusable,
+		time.Hour, []string{keyGroup.ID}, types.SetupKeyUnlimitedUsage, creatorID, false, false, owner.Id)
+	require.NoError(t, err)
+	require.NoError(t, manager.Store.DeleteUser(ctx, account.Id, owner.Id))
+
+	peerKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	addedPeer, _, _, _, err := manager.AddPeer(ctx, "", key.Key, "", &nbpeer.Peer{
+		Key:  peerKey.PublicKey().String(),
+		Meta: nbpeer.PeerSystemMeta{Hostname: "missing-owner-peer"},
+	}, false)
+	require.NoError(t, err, "a missing owner must not fail registration")
+
+	groupIDs := peerGroupIDs(t, manager, account.Id, addedPeer.ID)
+	assert.Contains(t, groupIDs, keyGroup.ID, "key auto groups still apply")
+	assert.NotContains(t, groupIDs, ownerGroup.ID, "an unresolvable owner contributes no auto groups")
 }

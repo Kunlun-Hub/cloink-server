@@ -18,8 +18,7 @@ func newEventStreamingTestStore(t *testing.T) *SqlStore {
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 
-	sqlStore, ok := s.(*SqlStore)
-	require.True(t, ok)
+	sqlStore := s
 	require.True(t, sqlStore.db.Migrator().HasTable(&types.EventStreamingIntegration{}))
 	require.True(t, sqlStore.db.Migrator().HasTable(&types.EventStreamingCursor{}))
 

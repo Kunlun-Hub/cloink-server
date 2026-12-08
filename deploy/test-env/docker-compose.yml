@@ -76,11 +76,20 @@ services:
     image: ohoimager/cloink-new-server:${SERVER_TAG:-test}
     container_name: cloink-server
     command: ["--config", "/etc/netbird/config.yaml"]
+    environment:
+      # v0.85+ MCP endpoint (/api/mcp); off unless enabled here.
+      NB_MCP_ENABLED: "${MCP_ENABLED:-false}"
+      # Ed25519 private key used to sign client update metadata; empty keeps
+      # releases unsigned. See README "版本发布签名密钥".
+      NB_VERSION_RELEASE_SIGNING_KEY_FILE: "${RELEASE_SIGNING_KEY_FILE:-}"
+      # Public key matching that private key; empty uses the embedded key.
+      CLOINK_RELEASE_PUBLIC_KEY: "${RELEASE_PUBLIC_KEY_B64:-}"
     ports:
       - "${STUN_PORT:-3478}:${STUN_PORT:-3478}/udp"
     volumes:
       - netbird-data:/var/lib/netbird
       - ./config.yaml:/etc/netbird/config.yaml:ro
+      - ${RELEASE_KEY_DIR:-./release-keys}:/etc/cloink/release-keys:ro
     extra_hosts:
       # 合体模式下 relay 健康检查会访问 https://DOMAIN:PUBLIC_PORT;
       # 解析到宿主网关, 让容器内能连到宿主上的 Traefik.

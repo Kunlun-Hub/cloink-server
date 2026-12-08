@@ -401,6 +401,13 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 			return err
 		}
 
+		if oldSettings.PQMLKEMMode == "" {
+			oldSettings.PQMLKEMMode = types.PQMLKEMModeOff
+		}
+		if newSettings.PQMLKEMMode == "" {
+			newSettings.PQMLKEMMode = oldSettings.PQMLKEMMode
+		}
+
 		if err = am.validateSettingsUpdate(ctx, transaction, newSettings, oldSettings, userID, accountID); err != nil {
 			return err
 		}
@@ -451,7 +458,8 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 			oldSettings.PeerLoginExpirationEnabled != newSettings.PeerLoginExpirationEnabled ||
 			oldSettings.PeerLoginExpiration != newSettings.PeerLoginExpiration ||
 			oldSettings.MetricsPushEnabled != newSettings.MetricsPushEnabled ||
-			flowSettingsChanged(oldSettings.Extra, newSettings.Extra) {
+			flowSettingsChanged(oldSettings.Extra, newSettings.Extra) ||
+			oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
 			// Session deadline is derived from LastLogin + PeerLoginExpiration
 			// on every Login/Sync response. Without a fan-out push, connected
 			// peers keep the deadline they received at login time and only see
@@ -524,6 +532,7 @@ func (am *DefaultAccountManager) UpdateAccountSettings(ctx context.Context, acco
 	am.handleAutoUpdateAlwaysSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerExposeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handleMetricsPushSettings(ctx, oldSettings, newSettings, userID, accountID)
+	am.handlePQMLKEMModeSettings(ctx, oldSettings, newSettings, userID, accountID)
 	am.handlePeerHostnameCollisionSettings(ctx, oldSettings, newSettings, userID, accountID)
 	if err = am.handleInactivityExpirationSettings(ctx, oldSettings, newSettings, userID, accountID); err != nil {
 		return nil, err
@@ -686,6 +695,10 @@ func (am *DefaultAccountManager) validateSettingsUpdate(ctx context.Context, tra
 		return status.Errorf(status.InvalidArgument, "invalid login method %q", loginMethod)
 	}
 
+	if !newSettings.PQMLKEMMode.IsValid() {
+		return status.Errorf(status.InvalidArgument, "invalid ML-KEM mode %q", newSettings.PQMLKEMMode)
+	}
+
 	return am.integratedPeerValidator.ValidateExtraSettings(ctx, newSettings.Extra, oldSettings.Extra, userID, accountID)
 }
 
@@ -761,6 +774,13 @@ func (am *DefaultAccountManager) handleMetricsPushSettings(ctx context.Context, 
 		} else {
 			am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountMetricsPushDisabled, nil)
 		}
+	}
+}
+
+func (am *DefaultAccountManager) handlePQMLKEMModeSettings(ctx context.Context, oldSettings, newSettings *types.Settings, userID, accountID string) {
+	if oldSettings.PQMLKEMMode != newSettings.PQMLKEMMode {
+		meta := map[string]any{"old_mode": oldSettings.PQMLKEMMode, "new_mode": newSettings.PQMLKEMMode}
+		am.StoreEvent(ctx, userID, accountID, accountID, activity.AccountPQMLKEMModeUpdated, meta)
 	}
 }
 
@@ -1345,7 +1365,7 @@ func (am *DefaultAccountManager) loadAccount(ctx context.Context, accountID any)
 		ctx = context.Background()
 	}
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbcontext.AccountIDKey, accountID)
 
 	accountUsers, err := am.Store.GetAccountUsers(ctx, store.LockingStrengthNone, accountIDString)

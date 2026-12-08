@@ -83,7 +83,7 @@ func TestHandleRelayUpdatePreservesRelaysWhenSectionIsOmitted(t *testing.T) {
 	manager := relayClient.NewManager(context.Background(), []string{"rels://high", "rels://low"}, "peer", iface.DefaultMTU)
 	engine := &Engine{relayManager: manager}
 
-	require.NoError(t, engine.handleRelayUpdate(nil))
+	require.NoError(t, engine.handleRelayUpdate(nil, nil))
 
 	relays := manager.RelayServers()
 	require.Len(t, relays, 2)
@@ -95,7 +95,7 @@ func TestHandleRelayUpdateClearsRelaysWhenExplicitlyEmpty(t *testing.T) {
 	manager := relayClient.NewManager(context.Background(), []string{"rels://high", "rels://low"}, "peer", iface.DefaultMTU)
 	engine := &Engine{relayManager: manager}
 
-	require.NoError(t, engine.handleRelayUpdate(&mgmtProto.RelayConfig{}))
+	require.NoError(t, engine.handleRelayUpdate(&mgmtProto.RelayConfig{}, nil))
 
 	require.Empty(t, manager.RelayServers())
 }
@@ -129,7 +129,7 @@ func (m *MockWGIface) RenewTun(_ int) error {
 	return nil
 }
 
-func (m *MockWGIface) RemoveEndpointAddress(_ string) error {
+func (m *MockWGIface) RemoveEndpointAddress(_ string, _ *wgtypes.Key) error {
 	return nil
 }
 

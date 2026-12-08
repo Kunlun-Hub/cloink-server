@@ -36,12 +36,25 @@ type PublicRelease struct {
 // EnvReleaseAPIURL configures the management endpoint used to fetch signed releases.
 const EnvReleaseAPIURL = "CLOINK_RELEASE_API_URL"
 
+// EnvUpdatePublicKey overrides the embedded update public key at runtime with
+// the base64 (StdEncoding) of an Ed25519 SubjectPublicKeyInfo DER. Private
+// server deployments set it so their own release metadata validates.
+const EnvUpdatePublicKey = "CLOINK_RELEASE_PUBLIC_KEY"
+
 const (
 	releaseSignatureV1 = "cloink-release-v1"
 	updatePublicKeyPEM = `-----BEGIN PUBLIC KEY-----
 MCowBQYDK2VwAyEARwD+OWz6NI8nYVgPMyGtgsLtkqxUcb+JEu+0RK+MGj8=
 -----END PUBLIC KEY-----`
 )
+
+// UpdatePublicKeyBase64 overrides the embedded update public key with the
+// base64 (StdEncoding) of an Ed25519 SubjectPublicKeyInfo DER. It is a variable
+// rather than a constant so that private client builds can ship their own
+// release key with
+// -ldflags "-X github.com/netbirdio/netbird/version.UpdatePublicKeyBase64=...".
+// The empty value below keeps the embedded production key for every other build.
+var UpdatePublicKeyBase64 = ""
 
 // DefaultReleaseAPIURL is the built-in release metadata endpoint. It is a
 // variable rather than a constant so that environment-specific client builds
@@ -149,20 +162,13 @@ func ReleaseSignaturePayload(release PublicRelease) []byte {
 	))
 }
 
-// VerifyReleaseSignature verifies release metadata against the public key
+// VerifyReleaseSignature verifies release metadata against the update public
+// key: the build-time override, then the runtime override, then the key
 // embedded in every Cloink client build.
 func VerifyReleaseSignature(release PublicRelease) error {
-	block, _ := pem.Decode([]byte(updatePublicKeyPEM))
-	if block == nil {
-		return fmt.Errorf("decode embedded update public key")
-	}
-	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	publicKey, err := updatePublicKey()
 	if err != nil {
-		return fmt.Errorf("parse embedded update public key: %w", err)
-	}
-	publicKey, ok := parsed.(ed25519.PublicKey)
-	if !ok {
-		return fmt.Errorf("embedded update public key is not Ed25519")
+		return err
 	}
 	signature, err := base64.StdEncoding.DecodeString(strings.TrimSpace(release.Signature))
 	if err != nil {
@@ -172,6 +178,47 @@ func VerifyReleaseSignature(release PublicRelease) error {
 		return fmt.Errorf("invalid release signature")
 	}
 	return nil
+}
+
+// updatePublicKey resolves the key that release metadata is verified against.
+// A malformed override is an error rather than a fallback to the embedded key,
+// so a misconfigured deployment fails closed instead of trusting another key.
+func updatePublicKey() (ed25519.PublicKey, error) {
+	if encoded := strings.TrimSpace(UpdatePublicKeyBase64); encoded != "" {
+		return parseUpdatePublicKey(encoded, "build-time update public key override")
+	}
+	if encoded := strings.TrimSpace(os.Getenv(EnvUpdatePublicKey)); encoded != "" {
+		return parseUpdatePublicKey(encoded, EnvUpdatePublicKey+" update public key override")
+	}
+	block, _ := pem.Decode([]byte(updatePublicKeyPEM))
+	if block == nil {
+		return nil, fmt.Errorf("decode embedded update public key")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parse embedded update public key: %w", err)
+	}
+	publicKey, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("embedded update public key is not Ed25519")
+	}
+	return publicKey, nil
+}
+
+func parseUpdatePublicKey(encoded, source string) (ed25519.PublicKey, error) {
+	der, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("decode %s: %w", source, err)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", source, err)
+	}
+	publicKey, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%s is not Ed25519", source)
+	}
+	return publicKey, nil
 }
 
 func normalizeReleaseVersion(value string) string {

@@ -253,10 +253,11 @@ func (am *DefaultAccountManager) MarkPeerDisconnected(ctx context.Context, peerP
 }
 
 // resolvePeerLocation looks up the geo location for realIP, returning nil when
-// there is nothing to apply: geo disabled, no real IP, the IP is unchanged from
-// what the peer already has, or the lookup failed. Geo lookups are skipped on
-// same-IP reconnects since they are comparatively expensive. The returned value
-// is applied by Peer.UpdateMetaIfNew so the change is persisted by its peer save.
+// there is nothing to apply: geo disabled, no real IP, the lookup failed, or the
+// resolved location matches what the peer already has. Every field is compared so
+// a geo database update that changes the country or city for an unchanged IP is
+// still picked up. The returned value is applied by Peer.UpdateMetaIfNew so the
+// change is persisted by its peer save.
 func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *nbpeer.Peer, realIP net.IP) *nbpeer.Location {
 	if am.geo == nil || realIP == nil {
 		return nil
@@ -266,15 +267,16 @@ func (am *DefaultAccountManager) resolvePeerLocation(ctx context.Context, peer *
 		log.WithContext(ctx).Warnf("failed to get location for peer %s realip: [%s]: %v", peer.ID, realIP.String(), err)
 		return nil
 	}
-	if peer.Location.ConnectionIP != nil && peer.Location.ConnectionIP.Equal(realIP) && peer.Location.GeoNameID == location.City.GeonameID {
-		return nil
-	}
-	return &nbpeer.Location{
+	resolved := nbpeer.Location{
 		ConnectionIP: realIP,
 		CountryCode:  location.Country.ISOCode,
 		CityName:     location.City.Names.En,
 		GeoNameID:    location.City.GeonameID,
 	}
+	if peer.Location.Equal(resolved) {
+		return nil
+	}
+	return &resolved
 }
 
 // UpdatePeer updates peer. Only Peer.Name, Peer.SSHEnabled, Peer.LoginExpirationEnabled and Peer.InactivityExpirationEnabled can be updated.
@@ -661,12 +663,7 @@ func (am *DefaultAccountManager) deletePeerInTransaction(ctx context.Context, ac
 	return settings, eventsToStore, snap, err
 }
 
-// GetNetworkMap returns Network map for a given peer (omits original peer from the Peers result)
-func (am *DefaultAccountManager) GetNetworkMap(ctx context.Context, peerID string) (*types.NetworkMap, error) {
-	return am.networkMapController.GetNetworkMap(ctx, peerID)
-}
-
-// GetPeerNetwork returns the Network for a given peer
+// GetPeerNetwork returns the Network for a given peer.
 func (am *DefaultAccountManager) GetPeerNetwork(ctx context.Context, peerID string) (*types.Network, error) {
 	account, err := am.Store.GetAccountByPeerID(ctx, peerID)
 	if err != nil {
@@ -698,9 +695,11 @@ func peerWillHaveIPv6(settings *types.Settings, groupsToAdd []string, allGroupID
 }
 
 type peerAddAuthConfig struct {
-	AccountID           string
-	SetupKeyID          string
-	SetupKeyName        string
+	AccountID    string
+	SetupKeyID   string
+	SetupKeyName string
+	// CLOINK: setupkey-owner — carries the setup key owner through peer registration.
+	OwnerUserID         string
 	GroupsToAdd         []string
 	AllowExtraDNSLabels bool
 	Ephemeral           bool
@@ -780,14 +779,60 @@ func (am *DefaultAccountManager) handleSetupKeyAddedPeer(ctx context.Context, en
 
 	opEvent.InitiatorID = sk.Id
 	opEvent.Activity = activity.PeerAddedWithSetupKey
-	config.GroupsToAdd = sk.AutoGroups
+	// CLOINK: setupkey-owner-autogroups — inherit owner auto groups too.
+	config.GroupsToAdd = am.setupKeyGroupsToAdd(ctx, sk)
 	config.Ephemeral = sk.Ephemeral
 	config.SetupKeyID = sk.Id
 	config.SetupKeyName = sk.Name
 	config.AllowExtraDNSLabels = sk.AllowExtraDNSLabels
 	config.AccountID = sk.AccountID
+	// CLOINK: setupkey-owner — peers registered by key only inherit the key owner.
+	// Peers authenticated only by a setup key have no user of their own, so
+	// attribute them to the key's owner.
+	config.OwnerUserID = sk.OwnerUserID
 
 	return nil
+}
+
+// setupKeyGroupsToAdd merges the setup key's auto groups with the auto groups
+// of its owner, preserving order and dropping duplicates. A missing owner, a
+// lookup failure, or an owner from another account leaves just the key's own
+// groups: attribution is best effort and must never block registration.
+func (am *DefaultAccountManager) setupKeyGroupsToAdd(ctx context.Context, sk *types.SetupKey) []string {
+	// CLOINK: setupkey-owner-autogroups — union key and owner groups, stable order.
+	groups := make([]string, 0, len(sk.AutoGroups))
+	seen := make(map[string]struct{}, len(sk.AutoGroups))
+	for _, groupID := range sk.AutoGroups {
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		groups = append(groups, groupID)
+	}
+
+	if sk.OwnerUserID == "" {
+		return groups
+	}
+
+	owner, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, sk.OwnerUserID)
+	if err != nil {
+		log.WithContext(ctx).Debugf("setup key %s owner %s not resolved, using key groups: %v", sk.Id, sk.OwnerUserID, err)
+		return groups
+	}
+	if owner.AccountID != sk.AccountID {
+		log.WithContext(ctx).Debugf("setup key %s owner %s belongs to another account, using key auto groups only", sk.Id, sk.OwnerUserID)
+		return groups
+	}
+
+	for _, groupID := range owner.AutoGroups {
+		if _, ok := seen[groupID]; ok {
+			continue
+		}
+		seen[groupID] = struct{}{}
+		groups = append(groups, groupID)
+	}
+
+	return groups
 }
 
 // AddPeer adds a new peer to the Store.
@@ -846,13 +891,18 @@ func (am *DefaultAccountManager) AddPeer(ctx context.Context, accountID, setupKe
 	}
 
 	registrationTime := time.Now().UTC()
+	// CLOINK: setupkey-owner — fall back to the key owner when no user is known.
+	peerUserID := userID
+	if peerUserID == "" {
+		peerUserID = peerAddConfig.OwnerUserID
+	}
 	newPeer = &nbpeer.Peer{
 		ID:                          xid.New().String(),
 		AccountID:                   accountID,
 		Key:                         peer.Key,
 		Meta:                        peer.Meta,
 		Name:                        peer.Meta.Hostname,
-		UserID:                      userID,
+		UserID:                      peerUserID,
 		Status:                      &nbpeer.PeerStatus{Connected: false, LastSeen: registrationTime},
 		SSHEnabled:                  false,
 		SSHKey:                      peer.SSHKey,
@@ -1099,7 +1149,7 @@ func getPeerIPDNSLabel(ip netip.Addr, peerHostName string) (string, error) {
 // SyncPeer checks whether peer is eligible for receiving NetworkMap (authenticated) and returns its NetworkMap if eligible
 func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSync, accountID string) (*nbpeer.Peer, *types.NetworkMap, []*nmdata.PostureChecks, int64, error) {
 	var peer *nbpeer.Peer
-	var ipv6CapabilityChanged bool
+	var capabilityChanged bool
 	var metaDiff nbpeer.MetaDiff
 	var err error
 
@@ -1108,14 +1158,14 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 		return nil, nil, nil, 0, err
 	}
 
-	peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
+	peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, am.Store, store.LockingStrengthNone, sync, settings)
 	if err != nil {
 		return nil, nil, nil, 0, err
 	}
 
 	if metaDiff.Updated() {
 		err = am.Store.ExecuteInTransaction(ctx, func(transaction store.Store) error {
-			peer, metaDiff, ipv6CapabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
+			peer, metaDiff, capabilityChanged, err = am.prepareSyncPeer(ctx, transaction, store.LockingStrengthUpdate, sync, settings)
 			if err != nil || !metaDiff.Updated() {
 				return err
 			}
@@ -1150,7 +1200,7 @@ func (am *DefaultAccountManager) SyncPeer(ctx context.Context, sync types.PeerSy
 	}
 
 	metaDiffAffectsPosture := metaDiffAffectsPosture(&metaDiff, resPostureChecks)
-	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
+	if requiresPeerUpdate(ctx, isStatusChanged, sync.UpdateAccountPeers, capabilityChanged, metaDiffAffectsPosture, metaDiff.VersionChanged(), metaDiff.HostnameChanged()) {
 		changedPeerIDs := []string{peer.ID}
 		affectedPeerIDs := am.syncPeerAffectedPeers(ctx, accountID, peer.ID, nmap, peerNotValid, metaDiffAffectsPosture)
 		if err = am.networkMapController.OnPeersUpdated(ctx, accountID, changedPeerIDs, affectedPeerIDs); err != nil {
@@ -1175,11 +1225,13 @@ func (am *DefaultAccountManager) prepareSyncPeer(ctx context.Context, st store.S
 	}
 
 	oldHasIPv6Cap := peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	oldPQMLKEM := peer.PQMLKEMSetting()
 	newLocation := am.resolvePeerLocation(ctx, peer, sync.RealIP)
 	metaDiff := peer.UpdateMetaIfNew(ctx, sync.Meta, newLocation)
-	ipv6CapabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay)
+	capabilityChanged := oldHasIPv6Cap != peer.HasCapability(nbpeer.PeerCapabilityIPv6Overlay) ||
+		oldPQMLKEM != peer.PQMLKEMSetting()
 
-	return peer, metaDiff, ipv6CapabilityChanged, nil
+	return peer, metaDiff, capabilityChanged, nil
 }
 
 // CheckPeerMaySync reads the peer again and rejects it like SyncPeer does when its owner
@@ -1245,15 +1297,15 @@ func metaDiffAffectsPosture(diff *nbpeer.MetaDiff, checks []*nmdata.PostureCheck
 	return nmdata.PostureVerdictChanged(checks, oldPeer, newPeer)
 }
 
-func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, ipv6CapabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
+func requiresPeerUpdate(ctx context.Context, isStatusChanged, updateAccountPeers, capabilityChanged, metaDiffAffectsPosture, versionChanged, hostname bool) bool {
 	var reason string
 	switch {
 	case isStatusChanged:
 		reason = "status changed"
 	case updateAccountPeers:
 		reason = "update account peers"
-	case ipv6CapabilityChanged:
-		reason = "ipv6 capability changed"
+	case capabilityChanged:
+		reason = "ipv6 or ML-KEM capability changed"
 	case metaDiffAffectsPosture:
 		reason = "meta diff affects posture"
 	case versionChanged:

@@ -8,7 +8,7 @@
 # 路由优先级:
 #   dashboard  1    -> 兜底 "/"
 #   api        100  -> /api, /oauth2, /.well-known, /relay, /ws-proxy/
-#   grpc       110  -> Management/Signal/Proxy gRPC (h2c 后端)
+#   grpc       110  -> Management/Signal/Proxy/Flow gRPC (h2c 后端)
 #   health     120  -> /health 精确匹配, 指向内部 :9000
 
 http:
@@ -31,7 +31,7 @@ http:
 
     management-grpc:
       # h2c 后端: 后端是明文 HTTP/2, TLS 在 Traefik 终止.
-      rule: "Host(`__DOMAIN__`) && (PathPrefix(`/management.ManagementService/`) || PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ProxyService/`))"
+      rule: "Host(`__DOMAIN__`) && (PathPrefix(`/management.ManagementService/`) || PathPrefix(`/signalexchange.SignalExchange/`) || PathPrefix(`/management.ProxyService/`) || PathPrefix(`/flow.FlowService/`))"
       entryPoints:
         - websecure
       service: netbird-server-h2c

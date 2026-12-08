@@ -54,6 +54,11 @@ docker compose version
 | 8443 | TCP | Dashboard / Management API / gRPC / Dex / Relay 的 HTTPS |
 | 3478 | UDP | STUN |
 
+8443 上的管理端 h2c 路由必须同时覆盖 management、signal、proxy、flow 四个 gRPC
+服务（`/management.ManagementService/`、`/signalexchange.SignalExchange/`、
+`/management.ProxyService/`、`/flow.FlowService/`）；漏掉任一前缀该服务会被
+dashboard 兜底路由命中并返回 404，例如 flow 流会报 `should have headers`。
+
 **不需要 80/443**：没有发布这两个端口；acme 模式走 DNS-01，custom 模式直接加载
 证书文件。
 
@@ -350,7 +355,35 @@ Relay 会自动下发为 `rels://vpn.example.com:8443`，STUN 为
 `stun:vpn.example.com:3478`（或 IP:3478）。客户端所在网络需要能访问 8443/tcp
 和 3478/udp。
 
-## 9. 动态公网 IP（ddns.sh）
+## 9. MCP 服务端（可选）
+
+服务端 v0.85.0 起提供 MCP（Model Context Protocol）端点 `/api/mcp`，默认关闭。
+在 `.env` 中设置后重新拉起服务端即可启用：
+
+```dotenv
+MCP_ENABLED=true
+```
+
+`docker-compose.yml` 把它作为 `NB_MCP_ENABLED` 传给 `netbird-server`：
+
+```bash
+cd /opt/cloink-test
+vi .env              # MCP_ENABLED=true
+docker compose up -d netbird-server
+```
+
+连接地址统一是 `https://<DOMAIN>:<PUBLIC_PORT>/api/mcp`。Dashboard 的
+**设置 → MCP** 页面会给出各客户端的接入命令。认证方式有两种：
+
+- **个人访问令牌（PAT）**：在 Dashboard 创建 PAT，客户端按
+  `Authorization: Token nbp_...` 发送；
+- **MCP OAuth**：客户端只填 URL，由服务端内置的授权服务器完成登录。OAuth 需要
+  支持 PKCE 的 IdP；本环境使用镜像内置的 Dex，无需额外配置。若改用外部 IdP，需把
+  `https://<DOMAIN>:<PUBLIC_PORT>/api/mcp/auth/callback` 加入其允许的回调地址。
+
+保持 `MCP_ENABLED=false`（默认）时端点不挂载，现有部署行为不变。
+
+## 10. 动态公网 IP（ddns.sh）
 
 家宽 PPPoE 重拨后公网 IP 会变。`ddns.sh` 解析数据源域名得到当前公网 IP，与
 Cloudflare 上的 A 记录比较，不同才 PATCH：
@@ -384,7 +417,7 @@ crontab 每 5 分钟执行（用拥有 `.env` 的用户，脚本会自己 `cd` �
 日志按需用 logrotate 切割。部署工作流也会把 `ddns.sh` 同步到
 `TEST_DEPLOY_PATH`，`.env` 不会被覆盖。
 
-## 10. 可选服务
+## 11. 可选服务
 
 ```bash
 # 身份感知反向代理
@@ -406,9 +439,51 @@ docker compose exec netbird-server \
 在本环境（80/443 不可用）下启用 proxy 需要额外方案（例如自带证书或另找
 443 入口）。它不是核心部署的一部分，默认不启动。
 
-## 11. 安全清单
+## 12. 安全清单
 
 - `.env` 与 `secrets.env` 权限 600，永不提交；泄漏 DNS Token 后立即吊销重发。
 - 只发布 8443/tcp 与 3478/udp，不发布 80/443。
 - 定期备份 `netbird-data` 卷（SQLite 数据库与 Dex 数据）。
 - 测试环境也建议开启主机防火墙，仅放行上述端口与 SSH。
+
+## 13. 版本发布签名密钥（可选）
+
+客户端用内置的 Ed25519 公钥校验应用内更新元数据；生产公钥编译在客户端里。
+私有部署要用自己的密钥对时，服务端和该部署的客户端构建必须使用同一对密钥。
+
+生成密钥对（私钥只留在服务器上，不要提交）：
+
+```bash
+sudo install -d -m 700 /opt/cloink-test/release-keys
+openssl genpkey -algorithm ED25519 -out /tmp/signing-key.pem
+sudo install -m 600 /tmp/signing-key.pem /opt/cloink-test/release-keys/signing-key.pem
+rm /tmp/signing-key.pem
+# 公钥: SubjectPublicKeyInfo DER 的 base64
+openssl pkey -in /opt/cloink-test/release-keys/signing-key.pem -pubout -outform DER | base64 -w0
+```
+
+在 `.env` 中同时设置两个值：
+
+```dotenv
+RELEASE_KEY_DIR=./release-keys
+RELEASE_SIGNING_KEY_FILE=/etc/cloink/release-keys/signing-key.pem
+RELEASE_PUBLIC_KEY_B64=<上一步输出的 base64>
+```
+
+`docker-compose.yml` 把它们作为 `NB_VERSION_RELEASE_SIGNING_KEY_FILE` 和
+`CLOINK_RELEASE_PUBLIC_KEY` 传给 `netbird-server`，并把 `RELEASE_KEY_DIR`
+只读挂载到 `/etc/cloink/release-keys`。两个变量都留空时，服务端不签名，
+客户端继续使用内置的生产公钥。
+
+配置了 `NB_VERSION_RELEASE_SIGNING_KEY_FILE` 后，服务端会给每个带 SHA256 的
+发布元数据自动补上签名，无需手工签名；启动时会用
+`CLOINK_RELEASE_PUBLIC_KEY`（未设置则用内置公钥）校验私钥是否匹配，不匹配会
+打印错误日志并停止自动签名。
+
+该部署的客户端构建需要用同一个公钥：
+
+```bash
+go build -ldflags "-X github.com/netbirdio/netbird/version.UpdatePublicKeyBase64=<base64>" ./client
+```
+
+私钥只放在服务器上，泄漏后重新生成密钥对并重新构建客户端。
