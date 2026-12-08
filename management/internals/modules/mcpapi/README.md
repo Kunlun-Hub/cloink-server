@@ -41,10 +41,9 @@ the catalog does not have.
 
 A new public endpoint, one `openapi.yml` documents without `x-cloud-only`, needs either a
 tool in `catalog.go` or an entry with its reason in `notExposed` in `openapi_test.go`,
-which lists what is left out today and why. The MCP Catalog check
-(`.github/workflows/mcp-catalog.yml`) enforces this on pull requests and pushes to main,
-along with the reverse: every tool is a public operation, and the API router serves it on
-its own route.
+which lists what is left out today and why. The MCP catalog tests enforce this, along with
+the reverse: every tool is a public operation, and the API router serves it on its own
+route.
 
 ## Enabling
 

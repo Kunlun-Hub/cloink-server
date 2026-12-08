@@ -729,7 +729,7 @@ which checks were still running.
 
 ### The checks
 
-- **Go tests** — `golang-test-{linux,darwin,windows,freebsd}.yml`, sharded per
+- **Go tests** — `golang-test-{linux,darwin,windows}.yml`, sharded per
   component. A failure in a component you did not touch is usually a real
   interaction, not noise; read the log before assuming flake.
 - **golangci-lint** — `golangci-lint.yml` runs the full repository, while
