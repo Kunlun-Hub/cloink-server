@@ -14,8 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path"
-	"runtime"
 	"strings"
 )
 
@@ -237,23 +235,4 @@ func VerifySHA256(file io.Reader, expected string) error {
 		return fmt.Errorf("sha256 mismatch: got %s, want %s", got, expected)
 	}
 	return nil
-}
-
-func releasePlatformForRuntime() string {
-	switch runtime.GOOS {
-	case "darwin":
-		return "macos"
-	case "windows":
-		return "windows"
-	default:
-		return "linux"
-	}
-}
-
-func releaseArchitectureForRuntime() string {
-	return runtime.GOARCH
-}
-
-func releaseFileName(downloadURL string) string {
-	return path.Base(downloadURL)
 }

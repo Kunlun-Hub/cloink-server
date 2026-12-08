@@ -149,10 +149,3 @@ func (c *Client) LiveQuality() relayDataPlaneQuality {
 	}
 	return c.liveQuality.snapshot()
 }
-
-func (c *Client) dataPlaneFailedRecently(window time.Duration) bool {
-	if c == nil {
-		return false
-	}
-	return c.liveQuality.failedRecently(window)
-}

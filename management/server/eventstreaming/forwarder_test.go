@@ -114,12 +114,6 @@ func (s *recordingSender) Push(_ context.Context, _ map[string]string, events []
 	return nil
 }
 
-func (s *recordingSender) batchCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return len(s.batches)
-}
-
 func (s *recordingSender) eventCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

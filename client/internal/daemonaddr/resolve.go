@@ -13,7 +13,8 @@ import (
 var (
 	scanDir           = "/var/run/netbird"
 	defaultUnixSocket = UnixSocketAddr
-	legacyUnixSocket  = legacyUnixSocketAddr
+	// legacyUnixSocket remains readable during the desktop migration window.
+	legacyUnixSocket = "unix:///var/run/netbird.sock"
 )
 
 // setScanDir overrides the scan directory (used by tests).

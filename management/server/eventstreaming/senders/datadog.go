@@ -79,7 +79,7 @@ func (s *DatadogSender) Push(ctx context.Context, config map[string]string, even
 		return fmt.Errorf("datadog: POST %s: %w", apiURL, err)
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))
 	// The v2 intake returns 202 Accepted on success.
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		return fmt.Errorf("datadog: POST %s returned status %d", apiURL, resp.StatusCode)

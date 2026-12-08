@@ -224,10 +224,17 @@ func Test_EnforcedMetadata(t *testing.T) {
 }
 
 func Test_SetVersionNeverEnablesSilentUpdates(t *testing.T) {
-	m := &Manager{
-		autoUpdateSupported: func() bool { return true },
-		mgmUpdateChan:       make(chan struct{}, 1),
-	}
+	recorder := peer.NewRecorder("")
+	sub := recorder.SubscribeToEvents()
+	defer recorder.UnsubscribeFromEvents(sub)
+
+	// A forced directive still starts the update loop so the prompt reaches the
+	// user without a UI subscriber, so the manager must be fully constructed.
+	m := NewManager(context.Background(), recorder, statemanager.New(path.Join(t.TempDir(), "update-test-force.json")))
+	m.update = &versionUpdateMock{}
+	m.currentVersion = "1.0.0"
+	m.autoUpdateSupported = func() bool { return true }
+	defer m.Stop()
 
 	m.SetVersion("1.0.1", true)
 
@@ -236,6 +243,11 @@ func Test_SetVersionNeverEnablesSilentUpdates(t *testing.T) {
 	}
 	if m.expectedVersion == nil || m.expectedVersion.String() != "1.0.1" {
 		t.Fatalf("expected prompt target 1.0.1, got %v", m.expectedVersion)
+	}
+
+	ver, enforced := waitForUpdateEvent(sub, 2*time.Second)
+	if ver != "1.0.1" || !enforced {
+		t.Fatalf("a forced directive must prompt for 1.0.1, not install silently, got version %q enforced=%v", ver, enforced)
 	}
 }
 

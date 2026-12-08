@@ -335,7 +335,9 @@ func runLoadMesh(t *testing.T, cfg loadConfig, queueSize int) loadResult {
 		id := messages.HashID(fmt.Sprintf("load-peer-%d", i))
 		conn := newLoadConn(cfg.msgs, cfg.writeDelay, stats)
 		p := NewPeer(m, id, messages.ProtocolV1, conn, st, notifier, queueSize)
-		st.AddPeer(p)
+		if _, err := st.AddPeer(p); err != nil {
+			t.Fatalf("add peer: %v", err)
+		}
 		peers[i] = &loadPeer{peer: p, conn: conn, id: id}
 		ids[i] = id
 	}
@@ -433,10 +435,7 @@ func runLoadMesh(t *testing.T, cfg loadConfig, queueSize int) loadResult {
 		return d
 	}
 	deadline := time.Now().Add(60 * time.Second)
-	for {
-		if stats.delivered.Load()+totalDropped() >= stats.sent.Load() {
-			break
-		}
+	for stats.delivered.Load()+totalDropped() < stats.sent.Load() {
 		if time.Now().After(deadline) {
 			t.Fatalf("traffic did not settle: sent=%d delivered=%d dropped=%d",
 				stats.sent.Load(), stats.delivered.Load(), totalDropped())

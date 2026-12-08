@@ -183,7 +183,7 @@ func (m *Manager) SetVersion(expectedVersion string, forceUpdate bool) {
 		return
 	}
 
-	if m.applyDirective(expectedVersion, forceUpdate) && forceUpdate {
+	if m.applyDirective(expectedVersion) && forceUpdate {
 		// A forced update installs without user interaction, so it must not wait
 		// for a UI to subscribe to daemon events, the only other caller of Start.
 		m.Start(m.ctx)
@@ -192,7 +192,7 @@ func (m *Manager) SetVersion(expectedVersion string, forceUpdate bool) {
 
 // applyDirective records a management directive and reports whether it put the
 // manager into a new managed state.
-func (m *Manager) applyDirective(expectedVersion string, forceUpdate bool) bool {
+func (m *Manager) applyDirective(expectedVersion string) bool {
 	m.updateMutex.Lock()
 	defer m.updateMutex.Unlock()
 
@@ -218,16 +218,14 @@ func (m *Manager) applyDirective(expectedVersion string, forceUpdate bool) bool 
 	}
 
 	// Cloink never installs management-directed updates without user action.
-	forceUpdate = false
-
-	if m.sameDirectiveLocked(expectedSemVer, forceUpdate) {
+	if m.sameDirectiveLocked(expectedSemVer, false) {
 		return false
 	}
 
 	m.setModeLocked(modeManaged)
 	m.expectedVersion = expectedSemVer
 	m.updateToLatestVersion = expectedSemVer == nil
-	m.forceUpdate = forceUpdate
+	m.forceUpdate = false
 
 	select {
 	case m.mgmUpdateChan <- struct{}{}:

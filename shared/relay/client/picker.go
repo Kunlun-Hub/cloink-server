@@ -587,13 +587,6 @@ func (sp *ServerPicker) startNextPriorityGroupWithConfig(config pickerConfig, se
 	return startAt + len(batch)
 }
 
-func (config pickerConfig) weight(relayURL string) int {
-	if config.serverWeights[relayURL] <= 0 {
-		return defaultRelayWeight
-	}
-	return config.serverWeights[relayURL]
-}
-
 func (sp *ServerPicker) loadConfig() pickerConfig {
 	if config, ok := sp.config.Load().(pickerConfig); ok {
 		return config
@@ -605,10 +598,6 @@ func (sp *ServerPicker) loadConfig() pickerConfig {
 		forced = *value
 	}
 	return pickerConfig{slices.Clone(urls), maps.Clone(weights), forced}
-}
-
-func (sp *ServerPicker) relayURLWeight(relayURL string) int {
-	return sp.loadConfig().weight(relayURL)
 }
 
 func (sp *ServerPicker) setForcedServerURL(relayURL string) {

@@ -1077,7 +1077,9 @@ func probeRelayWebsocket(ctx context.Context, address string) error {
 	if err != nil {
 		return fmt.Errorf("connect relay websocket: %w", err)
 	}
-	defer conn.CloseNow()
+	defer func() {
+		_ = conn.CloseNow()
+	}()
 
 	authMsg, err := messages.MarshalAuthMsg(peerid.HealthCheckPeerID, peerid.DummyAuthToken)
 	if err != nil {
