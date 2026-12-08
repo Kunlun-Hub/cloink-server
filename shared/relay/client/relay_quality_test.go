@@ -102,17 +102,26 @@ func TestRelayProbeClearsTransientCooldownAndBecomesStandby(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 
-	manager := NewManager(ctx, []string{homeURL, candidateURL}, "peer-cooldown-probe", iface.DefaultMTU)
+	// Serve the home relay alone first: the picker dials configured relays in
+	// parallel, so a two-URL start can select the candidate as home. A ready
+	// home is reported available without a probe and keeps its cooldown.
+	manager := NewManager(ctx, []string{homeURL}, "peer-cooldown-probe", iface.DefaultMTU)
 	require.NoError(t, manager.Serve())
+	require.Equal(t, homeURL, manager.currentRelayURL())
+	manager.UpdateServerURLs([]string{homeURL, candidateURL})
+
 	manager.serverPicker.markServerFailure(candidateURL, time.Now(), context.DeadlineExceeded)
 	require.Positive(t, manager.serverPicker.cooldownRemaining(candidateURL))
 
 	relays := manager.ProbeRelayServers(ctx)
+	found := false
 	for _, relay := range relays {
 		if relay.URL == candidateURL {
+			found = true
 			require.True(t, relay.Available)
 		}
 	}
+	require.True(t, found, "the candidate relay must be reported")
 	require.Zero(t, manager.serverPicker.cooldownRemaining(candidateURL), "a successful probe should clear a transient timeout cooldown")
 }
 
