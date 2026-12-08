@@ -76,6 +76,9 @@ services:
     image: ohoimager/cloink-new-server:${SERVER_TAG:-test}
     container_name: cloink-server
     command: ["--config", "/etc/netbird/config.yaml"]
+    environment:
+      # v0.85+ MCP endpoint (/api/mcp); off unless enabled here.
+      NB_MCP_ENABLED: "${MCP_ENABLED:-false}"
     ports:
       - "${STUN_PORT:-3478}:${STUN_PORT:-3478}/udp"
     volumes:
