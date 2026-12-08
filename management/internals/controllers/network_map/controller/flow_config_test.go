@@ -43,7 +43,7 @@ func TestSendUpdatesFromDataPreservesSelfHostedFlow(t *testing.T) {
 				dbStore, cleanup, err := store.NewTestStoreFromSQL(ctx, "", t.TempDir())
 				require.NoError(t, err)
 				t.Cleanup(cleanup)
-				require.NoError(t, dbStore.SaveAccount(ctx, &types.Account{
+				require.NoError(t, dbStore.SaveAccount(ctx, &types.Account{ //nolint:staticcheck // test fixture uses the legacy full-account save
 					Id: "account-1", Network: &types.Network{},
 					Settings: &types.Settings{Extra: &types.ExtraSettings{
 						FlowEnabled: true, FlowGroups: scenario.groups, FlowPacketCounterEnabled: true,

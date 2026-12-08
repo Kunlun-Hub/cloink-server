@@ -162,7 +162,7 @@ func TestGenericHTTPBadHeaders(t *testing.T) {
 
 func TestGenericHTTPConcurrentPush(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()

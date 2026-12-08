@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -24,11 +23,6 @@ const (
 )
 
 var (
-	// pkgDownloadURL points at the console page that serves the macOS package.
-	// It is a variable so environment-specific builds can override it with
-	// -ldflags "-X ...=...".
-	pkgDownloadURL = "https://cloink.4w.ink/install"
-
 	binaryExtensions = []string{"pkg"}
 )
 
@@ -230,9 +224,4 @@ func (u *Installer) killUI() {
 	} else {
 		log.Infof("cloink-ui processes killed")
 	}
-}
-
-func urlWithVersionArch(_ Type, version string) string {
-	url := strings.ReplaceAll(pkgDownloadURL, "%version", version)
-	return strings.ReplaceAll(url, "%arch", runtime.GOARCH)
 }

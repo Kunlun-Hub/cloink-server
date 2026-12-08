@@ -100,7 +100,7 @@ func (s *GenericHTTPSender) Push(ctx context.Context, config map[string]string, 
 		return fmt.Errorf("generic_http: POST %s: %w", targetURL, err)
 	}
 	defer resp.Body.Close()
-	io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseBody))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("generic_http: POST %s returned status %d", targetURL, resp.StatusCode)
 	}

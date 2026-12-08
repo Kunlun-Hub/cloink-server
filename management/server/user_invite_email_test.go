@@ -20,11 +20,11 @@ type resendEmailService struct {
 }
 
 func (s *resendEmailService) GetSettings(context.Context, string, string) (*types.EmailSettings, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // test stub: interface method with no settings to return
 }
 
 func (s *resendEmailService) UpdateSettings(context.Context, string, string, *types.EmailSettings) (*types.EmailSettings, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // test stub: interface method, the update is not persisted
 }
 
 func (s *resendEmailService) SendTestEmail(context.Context, string, string, string) error {
@@ -32,7 +32,7 @@ func (s *resendEmailService) SendTestEmail(context.Context, string, string, stri
 }
 
 func (s *resendEmailService) PreviewTemplate(context.Context, string, string, types.EmailTemplateKind, emailmanager.TemplateData) (*emailmanager.RenderedTemplate, error) {
-	return nil, nil
+	return nil, nil //nolint:nilnil // test stub: interface method, no preview is produced
 }
 
 func (s *resendEmailService) Notify(context.Context, string, types.EmailTemplateKind, emailmanager.TemplateData) error {
@@ -90,7 +90,7 @@ func TestResendUserInviteSMTPFailureDoesNotOverwriteConcurrentToken(t *testing.T
 			invite, getErr := am.Store.GetUserInviteByID(context.Background(), store.LockingStrengthNone, testAccountID, created.UserInfo.ID)
 			require.NoError(t, getErr)
 			invite.HashedToken = concurrentHash
-		require.NoError(t, am.Store.SaveUserInvite(context.Background(), invite))
+			require.NoError(t, am.Store.SaveUserInvite(context.Background(), invite))
 		},
 	})
 

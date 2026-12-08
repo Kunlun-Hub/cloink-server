@@ -330,6 +330,7 @@ func WithAutoFailback(enabled bool) ManagerOption {
 func WithAuthKey(key ed25519.PrivateKey) ManagerOption {
 	return func(m *Manager) { m.authKey = key }
 }
+
 // WithNetEvents injects the OS network event handling.
 func WithNetEvents(events NetEvents) ManagerOption {
 	return func(m *Manager) { m.netEvents = events }
@@ -1136,21 +1137,6 @@ func relayWeightsFromURLs(relayURLs []string) map[string]int {
 	return weights
 }
 
-func sortRelayURLsByWeight(relayURLs []string, weights map[string]int) []string {
-	urls := slices.Clone(relayURLs)
-	slices.SortStableFunc(urls, func(left, right string) int {
-		leftWeight, rightWeight := weights[left], weights[right]
-		if leftWeight <= 0 {
-			leftWeight = defaultRelayWeight
-		}
-		if rightWeight <= 0 {
-			rightWeight = defaultRelayWeight
-		}
-		return rightWeight - leftWeight
-	})
-	return urls
-}
-
 func (m *Manager) currentRelayURL() string {
 	m.relayClientMu.RLock()
 	defer m.relayClientMu.RUnlock()
@@ -1650,22 +1636,20 @@ func (m *Manager) superviseHome(s *session) {
 			case <-m.ctx.Done():
 				return
 			}
-		} else {
-			if m.homeRecovering.Load() || !m.HasRelayAddress() {
-				select {
-				case <-m.homeChanged:
-					m.relayClientMu.RLock()
-					s = m.homeSession
-					m.relayClientMu.RUnlock()
-					if s != nil {
-						home = s.client
-					} else {
-						home = nil
-					}
-					continue
-				case <-m.ctx.Done():
-					return
+		} else if m.homeRecovering.Load() || !m.HasRelayAddress() {
+			select {
+			case <-m.homeChanged:
+				m.relayClientMu.RLock()
+				s = m.homeSession
+				m.relayClientMu.RUnlock()
+				if s != nil {
+					home = s.client
+				} else {
+					home = nil
 				}
+				continue
+			case <-m.ctx.Done():
+				return
 			}
 		}
 
@@ -2146,24 +2130,6 @@ func (m *Manager) lightProbe(ctx context.Context, relayURL string) (time.Duratio
 	probeClient := NewClient(relayURL, m.tokenStore, m.peerID+"-rtt-probe", m.mtu)
 	probeClient.SetTransportFallback(m.transportFallback)
 	return probeClient.ProbeTransport(ctx)
-}
-
-// relayServerCoolingDown reports whether the picker's failure cooldown
-// currently skips the given Relay server. Expired entries are evicted, mirroring
-// the picker's own availability check.
-func (m *Manager) relayServerCoolingDown(relayURL string) bool {
-	picker := m.serverPicker
-	picker.cooldownMu.Lock()
-	defer picker.cooldownMu.Unlock()
-	until, ok := picker.cooldowns[relayURL]
-	if !ok {
-		return false
-	}
-	if !time.Now().Before(until) {
-		delete(picker.cooldowns, relayURL)
-		return false
-	}
-	return true
 }
 
 func (m *Manager) cleanUpUnusedRelays() {

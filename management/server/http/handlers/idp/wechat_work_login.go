@@ -24,7 +24,7 @@ const (
 )
 
 var (
-	weChatWorkTokenURL      = "https://qyapi.weixin.qq.com/cgi-bin/gettoken"
+	weChatWorkTokenURL      = "https://qyapi.weixin.qq.com/cgi-bin/gettoken" //nolint:gosec // G101 false positive: API endpoint URL, not a credential
 	weChatWorkUserInfoURL   = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserinfo"
 	weChatWorkUserDetailURL = "https://qyapi.weixin.qq.com/cgi-bin/auth/getuserdetail"
 )
@@ -52,17 +52,7 @@ type weChatWorkLoginPageData struct {
 	FallbackLink   string
 }
 
-func toJSON(v any) template.JS {
-	encoded, err := json.Marshal(v)
-	if err != nil {
-		return "null"
-	}
-	return template.JS(encoded)
-}
-
-var weChatWorkLoginPageTmpl = template.Must(template.New("wechatwork-login").Funcs(template.FuncMap{
-	"toJSON": toJSON,
-}).Parse(`<!DOCTYPE html>
+var weChatWorkLoginPageTmpl = template.Must(template.New("wechatwork-login").Parse(`<!DOCTYPE html>
 <html lang="{{ .Lang }}">
 <head>
   <meta charset="utf-8">
@@ -102,10 +92,10 @@ var weChatWorkLoginPageTmpl = template.Must(template.New("wechatwork-login").Fun
           el: '#ww_login_panel',
           params: {
             login_type: 'CorpApp',
-            appid: {{ toJSON .AppID }},
-            agentid: {{ toJSON .AgentID }},
-            redirect_uri: {{ toJSON .RedirectURI }},
-            state: {{ toJSON .State }},
+            appid: {{ .AppID }},
+            agentid: {{ .AgentID }},
+            redirect_uri: {{ .RedirectURI }},
+            state: {{ .State }},
             redirect_type: 'callback'
           },
           onCheckWeComLogin: function (event) {
@@ -115,9 +105,9 @@ var weChatWorkLoginPageTmpl = template.Must(template.New("wechatwork-login").Fun
             if (!res || !res.code) {
               return;
             }
-            var callbackURL = new URL({{ toJSON .RedirectURI }});
+            var callbackURL = new URL({{ .RedirectURI }});
             callbackURL.searchParams.set('code', res.code);
-            callbackURL.searchParams.set('state', {{ toJSON .State }});
+            callbackURL.searchParams.set('state', {{ .State }});
             window.location.replace(callbackURL.toString());
           },
           onLoginFail: function (err) {

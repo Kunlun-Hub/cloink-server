@@ -22,7 +22,7 @@ import (
 
 // passwordResetURLPath is the embedded IdP route that renders the "set a new
 // password" form. It is served by the same Dex instance as the sign-in page.
-const passwordResetURLPath = "/oauth2/reset-password"
+const passwordResetURLPath = "/oauth2/reset-password" //nolint:gosec // G101 false positive: route path, not a credential
 
 // RequestPasswordReset issues a self-service reset link for the given email
 // address. The caller is unauthenticated, so the method must not reveal whether
@@ -52,7 +52,7 @@ func (am *DefaultAccountManager) RequestPasswordReset(ctx context.Context, email
 	// Always invalidate previous links and store a fresh record first, so the
 	// work done for unknown addresses matches the work done for known ones.
 	user, lookupErr := am.lookupLocalUser(ctx, embeddedIdp, email)
-	if lookupErr != nil {
+	if lookupErr != nil && !errors.Is(lookupErr, errLocalUserNotFound) {
 		log.WithContext(ctx).WithError(lookupErr).Errorf("failed to look up local user for password reset")
 		return status.Errorf(status.Internal, "failed to process password reset request")
 	}
@@ -72,12 +72,11 @@ func (am *DefaultAccountManager) RequestPasswordReset(ctx context.Context, email
 		return nil
 	}
 
-	settings, err := am.passwordResetEmailSettings(ctx, accountID)
-	if err != nil {
+	if _, err := am.passwordResetEmailSettings(ctx, accountID); err != nil {
+		if errors.Is(err, errPasswordResetEmailUnavailable) {
+			return status.Errorf(status.PreconditionFailed, "email notifications are not configured, please contact your administrator")
+		}
 		return err
-	}
-	if settings == nil {
-		return status.Errorf(status.PreconditionFailed, "email notifications are not configured, please contact your administrator")
 	}
 
 	if err := am.sendPasswordResetEmail(ctx, accountID, user, link, plainToken); err != nil {
@@ -129,12 +128,12 @@ func (am *DefaultAccountManager) CreatePasswordResetLink(ctx context.Context, ac
 		return nil, err
 	}
 
-	settings, settingsErr := am.passwordResetEmailSettings(ctx, accountID)
+	_, settingsErr := am.passwordResetEmailSettings(ctx, accountID)
 	switch {
+	case errors.Is(settingsErr, errPasswordResetEmailUnavailable):
+		link.EmailErr = "email notifications are not configured"
 	case settingsErr != nil:
 		link.EmailErr = settingsErr.Error()
-	case settings == nil:
-		link.EmailErr = "email notifications are not configured"
 	default:
 		if err := am.sendPasswordResetEmail(ctx, accountID, target, link, plainToken); err != nil {
 			link.EmailErr = err.Error()
@@ -172,6 +171,14 @@ func (am *DefaultAccountManager) lookupPasswordResetRecord(ctx context.Context, 
 // errInvalidPasswordResetLink is deliberately identical for malformed, unknown
 // and expired links so the page cannot be used to probe tokens.
 var errInvalidPasswordResetLink = status.Errorf(status.InvalidArgument, "this password reset link is invalid or has expired")
+
+// errLocalUserNotFound reports that an email address has no local user behind
+// it. Callers treat it as the uniform unknown-address path, not an error.
+var errLocalUserNotFound = errors.New("local user not found")
+
+// errPasswordResetEmailUnavailable reports that email delivery is not
+// configured for the account.
+var errPasswordResetEmailUnavailable = errors.New("password reset email unavailable")
 
 // ResetPasswordWithToken consumes a single-use reset token and sets the new
 // password for the token's owner.
@@ -227,12 +234,13 @@ func (am *DefaultAccountManager) embeddedIdPManager() (*idpmanager.EmbeddedIdPMa
 }
 
 // lookupLocalUser resolves an email address to the management user behind it.
-// It returns (nil, nil) when the address does not belong to a local user.
+// It returns errLocalUserNotFound when the address does not belong to a local
+// user.
 func (am *DefaultAccountManager) lookupLocalUser(ctx context.Context, embeddedIdp *idpmanager.EmbeddedIdPManager, email string) (*types.User, error) {
 	password, err := embeddedIdp.GetLocalUser(ctx, email)
 	if err != nil {
 		if errors.Is(err, dexstorage.ErrNotFound) {
-			return nil, nil
+			return nil, errLocalUserNotFound
 		}
 		return nil, err
 	}
@@ -242,7 +250,7 @@ func (am *DefaultAccountManager) lookupLocalUser(ctx context.Context, embeddedId
 	user, err := am.Store.GetUserByUserID(ctx, store.LockingStrengthNone, encodedUserID)
 	if err != nil {
 		if statusErr, ok := status.FromError(err); ok && statusErr.Type() == status.NotFound {
-			return nil, nil
+			return nil, errLocalUserNotFound
 		}
 		return nil, err
 	}
@@ -297,10 +305,11 @@ func (am *DefaultAccountManager) passwordResetWithinRateLimit(ctx context.Contex
 }
 
 // passwordResetEmailSettings returns the account's SMTP settings when email
-// delivery is possible, and nil otherwise.
+// delivery is possible. It returns errPasswordResetEmailUnavailable when email
+// delivery is not configured.
 func (am *DefaultAccountManager) passwordResetEmailSettings(ctx context.Context, accountID string) (*types.EmailSettings, error) {
 	if accountID == "" {
-		return nil, nil
+		return nil, errPasswordResetEmailUnavailable
 	}
 
 	settings, err := am.Store.GetEmailSettings(ctx, store.LockingStrengthNone, accountID)
@@ -311,10 +320,10 @@ func (am *DefaultAccountManager) passwordResetEmailSettings(ctx context.Context,
 	// SMTP servers that need credentials are validated when the mail is sent,
 	// and relays without authentication are common on internal networks.
 	if settings == nil || !settings.Enabled {
-		return nil, nil
+		return nil, errPasswordResetEmailUnavailable
 	}
 	if template, ok := settings.Templates[string(types.EmailTemplatePasswordReset)]; ok && !template.Enabled {
-		return nil, nil
+		return nil, errPasswordResetEmailUnavailable
 	}
 	return settings, nil
 }
