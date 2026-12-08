@@ -4,6 +4,7 @@ secrets.env
 config.yaml
 dashboard.env
 certs/
+release-keys/
 traefik/traefik.yml
 traefik/dynamic.yml
 .rollback/
