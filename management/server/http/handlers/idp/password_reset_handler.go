@@ -17,9 +17,9 @@ import (
 
 const (
 	// ForgotPasswordPath serves the "send me a reset link" form.
-	ForgotPasswordPath = "/oauth2/forgot-password"
+	ForgotPasswordPath = "/oauth2/forgot-password" //nolint:gosec // G101 false positive: route path, not a credential
 	// ResetPasswordPath serves the "set a new password" form reached from email.
-	ResetPasswordPath = "/oauth2/reset-password"
+	ResetPasswordPath = "/oauth2/reset-password" //nolint:gosec // G101 false positive: route path, not a credential
 )
 
 // Error keys double as the English copy rendered on the page. The sign-in
@@ -251,12 +251,12 @@ func relativeURL(serverPath, reqPath, assetPath string) string {
 	}
 
 	stripCommonParts := func(s1, s2 []string) ([]string, []string) {
-		min := len(s1)
-		if len(s2) < min {
-			min = len(s2)
+		shortest := len(s1)
+		if len(s2) < shortest {
+			shortest = len(s2)
 		}
-		splitIndex := min
-		for i := 0; i < min; i++ {
+		splitIndex := shortest
+		for i := 0; i < shortest; i++ {
 			if s1[i] != s2[i] {
 				splitIndex = i
 				break

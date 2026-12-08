@@ -28,7 +28,7 @@ const (
 
 // Notification event types that can trigger a notification.
 // Keys match the dashboard's NotificationEventType enum values.
-var NotificationEventTypes = map[string]string{
+var NotificationEventTypes = map[string]string{ //nolint:gosec // G101 false positive: event type identifiers, not credentials
 	"peer.pending.approval":      "Peer pending approval",
 	NotificationEventPeerAdd:     "Peer added",
 	NotificationEventPeerOnline:  "Peer connected",

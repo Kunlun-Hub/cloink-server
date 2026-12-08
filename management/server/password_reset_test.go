@@ -116,11 +116,12 @@ func TestPasswordResetEmailSettingsRequiresEnabledSMTP(t *testing.T) {
 			am := &DefaultAccountManager{Store: storeMock}
 
 			settings, err := am.passwordResetEmailSettings(context.Background(), "account-1")
-			require.NoError(t, err)
 			if test.wantNil {
+				require.ErrorIs(t, err, errPasswordResetEmailUnavailable)
 				assert.Nil(t, settings)
 				return
 			}
+			require.NoError(t, err)
 			assert.NotNil(t, settings)
 		})
 	}
@@ -130,6 +131,6 @@ func TestPasswordResetEmailSettingsWithoutAccount(t *testing.T) {
 	am := &DefaultAccountManager{}
 
 	settings, err := am.passwordResetEmailSettings(context.Background(), "")
-	require.NoError(t, err)
+	require.ErrorIs(t, err, errPasswordResetEmailUnavailable)
 	assert.Nil(t, settings)
 }

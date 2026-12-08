@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"time"
 	"unsafe"
@@ -31,12 +30,6 @@ const (
 )
 
 var (
-	// msiDownloadURL and exeDownloadURL point at the console page that serves
-	// the matching installer. They are variables so environment-specific builds
-	// can override them with -ldflags "-X ...=...".
-	msiDownloadURL = "https://cloink.4w.ink/install"
-	exeDownloadURL = "https://cloink.4w.ink/install"
-
 	defaultTempDir = filepath.Join(os.Getenv("ProgramData"), "Cloink", "tmp-install")
 
 	// for the cleanup
@@ -360,15 +353,4 @@ func startUIInSession(uiPath string, sessionID uint32) error {
 	}
 
 	return nil
-}
-
-func urlWithVersionArch(it Type, version string) string {
-	var url string
-	if it == TypeExe {
-		url = exeDownloadURL
-	} else {
-		url = msiDownloadURL
-	}
-	url = strings.ReplaceAll(url, "%version", version)
-	return strings.ReplaceAll(url, "%arch", runtime.GOARCH)
 }

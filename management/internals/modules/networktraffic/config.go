@@ -27,7 +27,7 @@ const (
 	defaultReportInterval = 30 * time.Second
 	defaultRetention      = 48 * time.Hour
 	envFlowURL            = "NB_FLOW_URL"
-	envFlowTokenSecret    = "NB_FLOW_TOKEN_SECRET"
+	envFlowTokenSecret    = "NB_FLOW_TOKEN_SECRET" //nolint:gosec // G101 false positive: environment variable name, not a credential
 	envFlowReportInterval = "NB_FLOW_REPORT_INTERVAL"
 	envFlowRetention      = "NB_FLOW_RETENTION"
 )

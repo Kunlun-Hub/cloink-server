@@ -2,7 +2,6 @@ package eventstreaming
 
 import (
 	"context"
-	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -210,10 +209,4 @@ func (f *Forwarder) pushWithRetry(ctx context.Context, sender Sender, config map
 		log.WithContext(ctx).WithError(err).Warnf("event streaming: push attempt %d/%d to %s failed", attempt+1, maxForwardAttempts, sender.Platform())
 	}
 	return err
-}
-
-// drainAll is a test helper that runs a single forward cycle synchronously.
-func (f *Forwarder) drainAll(ctx context.Context, wg *sync.WaitGroup) {
-	defer wg.Done()
-	f.forwardOnce(ctx)
 }

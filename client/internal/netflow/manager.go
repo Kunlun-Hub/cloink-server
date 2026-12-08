@@ -54,8 +54,8 @@ func NewManager(iface nftypes.IFaceMapper, publicKey []byte, statusRecorder *pee
 	}
 	flowLogger := logger.New(statusRecorder, prefix, prefixV6)
 	unacked := store.NewBoundedMemoryStore(maxUnackedEvents, maxUnackedBytes)
-	switch {
-	case stateDir == "":
+	switch stateDir {
+	case "":
 		log.Warn("flow outbox is unavailable: no state directory configured, unacknowledged flow events are kept in memory and lost on restart")
 		unacked.MarkIncomplete(store.IncompleteOutboxUnavailable)
 	default:
