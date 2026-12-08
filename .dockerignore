@@ -8,4 +8,5 @@
 **/node_modules
 **/dist
 dist
+!proxy/web/dist
 *.syso
