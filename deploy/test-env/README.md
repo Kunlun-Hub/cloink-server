@@ -445,3 +445,45 @@ docker compose exec netbird-server \
 - 只发布 8443/tcp 与 3478/udp，不发布 80/443。
 - 定期备份 `netbird-data` 卷（SQLite 数据库与 Dex 数据）。
 - 测试环境也建议开启主机防火墙，仅放行上述端口与 SSH。
+
+## 13. 版本发布签名密钥（可选）
+
+客户端用内置的 Ed25519 公钥校验应用内更新元数据；生产公钥编译在客户端里。
+私有部署要用自己的密钥对时，服务端和该部署的客户端构建必须使用同一对密钥。
+
+生成密钥对（私钥只留在服务器上，不要提交）：
+
+```bash
+sudo install -d -m 700 /opt/cloink-test/release-keys
+openssl genpkey -algorithm ED25519 -out /tmp/signing-key.pem
+sudo install -m 600 /tmp/signing-key.pem /opt/cloink-test/release-keys/signing-key.pem
+rm /tmp/signing-key.pem
+# 公钥: SubjectPublicKeyInfo DER 的 base64
+openssl pkey -in /opt/cloink-test/release-keys/signing-key.pem -pubout -outform DER | base64 -w0
+```
+
+在 `.env` 中同时设置两个值：
+
+```dotenv
+RELEASE_KEY_DIR=./release-keys
+RELEASE_SIGNING_KEY_FILE=/etc/cloink/release-keys/signing-key.pem
+RELEASE_PUBLIC_KEY_B64=<上一步输出的 base64>
+```
+
+`docker-compose.yml` 把它们作为 `NB_VERSION_RELEASE_SIGNING_KEY_FILE` 和
+`CLOINK_RELEASE_PUBLIC_KEY` 传给 `netbird-server`，并把 `RELEASE_KEY_DIR`
+只读挂载到 `/etc/cloink/release-keys`。两个变量都留空时，服务端不签名，
+客户端继续使用内置的生产公钥。
+
+配置了 `NB_VERSION_RELEASE_SIGNING_KEY_FILE` 后，服务端会给每个带 SHA256 的
+发布元数据自动补上签名，无需手工签名；启动时会用
+`CLOINK_RELEASE_PUBLIC_KEY`（未设置则用内置公钥）校验私钥是否匹配，不匹配会
+打印错误日志并停止自动签名。
+
+该部署的客户端构建需要用同一个公钥：
+
+```bash
+go build -ldflags "-X github.com/netbirdio/netbird/version.UpdatePublicKeyBase64=<base64>" ./client
+```
+
+私钥只放在服务器上，泄漏后重新生成密钥对并重新构建客户端。
