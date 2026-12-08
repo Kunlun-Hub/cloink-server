@@ -17,8 +17,7 @@ func TestSqlStoreEmailSettingsMigrationAndEncryption(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
 
-	sqlStore, ok := s.(*SqlStore)
-	require.True(t, ok, "SQLite test store should use SqlStore")
+	sqlStore := s
 	require.True(t, sqlStore.db.Migrator().HasTable(&types.EmailSettings{}), "email_settings table must be created by AutoMigrate")
 
 	key, err := crypt.GenerateKey()

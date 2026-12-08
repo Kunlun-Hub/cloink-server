@@ -445,9 +445,9 @@ func selectProfileFunc(cmd *cobra.Command, args []string) error {
 }
 
 // wrapAmbiguityError turns the daemon's gRPC InvalidArgument errors
-// (which carry the resolver's message verbatim) into CLI-friendly text
-// that points the user at --show-id. retry names the command to run again by
-// ID prefix, as it would be typed after `netbird profile`.
+// (which carry the resolver's message and the candidates' full IDs) into
+// CLI-friendly text. retry names the command to run again by ID, as it would
+// be typed after `netbird profile`.
 func wrapAmbiguityError(err error, handle, retry string) error {
 	if err == nil {
 		return nil

@@ -804,6 +804,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 			settings_peer_hostname_collision_rejected,
 			settings_dashboard_features, settings_auto_update_version, settings_auto_update_always,
 			settings_peer_expose_enabled, settings_peer_expose_groups, settings_login_method,
+			settings_pq_mlkem_mode,
 			-- Embedded ExtraSettings
 			settings_extra_peer_approval_enabled, settings_extra_user_approval_required,
 			settings_extra_integrated_validator, settings_extra_integrated_validator_groups,
@@ -842,6 +843,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		peerExposeEnabled                sql.NullBool
 		peerExposeGroups                 sql.NullString
 		sLoginMethod                     sql.NullString
+		sPQMLKEMMode                     sql.NullString
 		sExtraPeerApprovalEnabled        sql.NullBool
 		sExtraUserApprovalRequired       sql.NullBool
 		sExtraIntegratedValidator        sql.NullString
@@ -879,6 +881,7 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 		&sPeerHostnameCollisionRejected,
 		&sDashboardFeatures, &autoUpdateVersion, &autoUpdateAlways,
 		&peerExposeEnabled, &peerExposeGroups, &sLoginMethod,
+		&sPQMLKEMMode,
 		&sExtraPeerApprovalEnabled, &sExtraUserApprovalRequired,
 		&sExtraIntegratedValidator, &sExtraIntegratedValidatorGroups,
 		&sExtraRegisteredRelays,
@@ -947,6 +950,9 @@ func (s *SqlStore) getAccount(ctx context.Context, accountID string) (*types.Acc
 	}
 	if sLazyConnectionEnabled.Valid {
 		account.Settings.LazyConnectionEnabled = sLazyConnectionEnabled.Bool
+	}
+	if sPQMLKEMMode.Valid {
+		account.Settings.PQMLKEMMode = types.PQMLKEMMode(sPQMLKEMMode.String)
 	}
 	if sLocalMFAEnabled.Valid {
 		account.Settings.LocalMfaEnabled = sLocalMFAEnabled.Bool

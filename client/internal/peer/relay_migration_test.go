@@ -46,7 +46,7 @@ func TestRelayProxyMigrationKeepsOldPathUntilHandshake(t *testing.T) {
 	require.Zero(t, oldProxy.closed.Load(), "old Relay path must remain alive before the replacement handshakes")
 	require.Nil(t, oldProxy.listener, "retired path must not report a disconnect for the replacement path")
 
-	conn.onWGCheckSuccess()
+	conn.onWGCheckSuccess(time.Now())
 	require.EqualValues(t, 1, oldProxy.closed.Load())
 	require.Empty(t, conn.retiredRelayProxies)
 	require.Zero(t, newProxy.closed.Load())

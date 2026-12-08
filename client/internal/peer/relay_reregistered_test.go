@@ -16,24 +16,24 @@ import (
 	relayClient "github.com/netbirdio/netbird/shared/relay/client"
 )
 
-type recordingWGIface struct {
+type relayRecordingWGIface struct {
 	stubWGIface
 	lastHandshake time.Time
 	statsErr      error
 	calls         []string
 }
 
-func (r *recordingWGIface) UpdatePeer(_ string, _ []netip.Prefix, _ time.Duration, endpoint *net.UDPAddr, _ *wgtypes.Key) error {
+func (r *relayRecordingWGIface) UpdatePeer(_ string, _ []netip.Prefix, _ time.Duration, endpoint *net.UDPAddr, _ *wgtypes.Key) error {
 	r.calls = append(r.calls, "update "+endpoint.String())
 	return nil
 }
 
-func (r *recordingWGIface) RemoveEndpointAddress(string) error {
+func (r *relayRecordingWGIface) RemoveEndpointAddress(string, *wgtypes.Key) error {
 	r.calls = append(r.calls, "remove endpoint")
 	return nil
 }
 
-func (r *recordingWGIface) GetStats() (map[string]configurer.WGStats, error) {
+func (r *relayRecordingWGIface) GetStats() (map[string]configurer.WGStats, error) {
 	if r.statsErr != nil {
 		return nil, r.statsErr
 	}
@@ -84,7 +84,7 @@ func TestConn_onRelayPeerReregistered(t *testing.T) {
 			var disconnected []string
 			conn := newWGTimeoutTestConn(false, &disconnected)
 			conn.config.LocalKey = tc.localKey
-			wgIface := &recordingWGIface{lastHandshake: tc.lastHandshake, statsErr: tc.statsErr}
+			wgIface := &relayRecordingWGIface{lastHandshake: tc.lastHandshake, statsErr: tc.statsErr}
 			conn.config.WgConfig.WgInterface = wgIface
 			conn.endpointUpdater = NewEndpointUpdater(conn.Log, conn.config.WgConfig, isController(conn.config))
 
@@ -120,7 +120,7 @@ func TestConn_relayReregisteredDuringSetup(t *testing.T) {
 	var disconnected []string
 	conn := newWGTimeoutTestConn(false, &disconnected)
 	conn.config.LocalKey = localKey
-	wgIface := &recordingWGIface{}
+	wgIface := &relayRecordingWGIface{}
 	conn.config.WgConfig.WgInterface = wgIface
 	conn.endpointUpdater = NewEndpointUpdater(conn.Log, conn.config.WgConfig, isController(conn.config))
 
@@ -135,7 +135,7 @@ func TestConn_relayReregisteredDuringSetup(t *testing.T) {
 	conn.currentConnPriority = conntype.Relay
 	conn.relayEndpointSetAt = time.Now().Add(-time.Second)
 	if reregisteredEarly {
-		conn.restartRelayHandshakeLocked()
+		conn.restartRelayHandshakeLocked(nil)
 	}
 	again := conn.takeEarlyRelayReregistrationLocked(relayedConn)
 	conn.mu.Unlock()
@@ -150,7 +150,7 @@ func TestConn_relayReregisteredDuringSetup(t *testing.T) {
 func TestConn_relayReregisteredEarlyDroppedOnDisconnect(t *testing.T) {
 	var disconnected []string
 	conn := newWGTimeoutTestConn(false, &disconnected)
-	conn.config.WgConfig.WgInterface = &recordingWGIface{}
+	conn.config.WgConfig.WgInterface = &relayRecordingWGIface{}
 
 	relayedConn := &relayClient.Conn{}
 	conn.onRelayPeerReregistered(relayedConn)
