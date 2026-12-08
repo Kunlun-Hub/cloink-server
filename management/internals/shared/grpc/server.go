@@ -220,7 +220,7 @@ func (s *Server) Job(srv proto.ManagementService_JobServer) error {
 
 	accountID, err := s.accountManager.GetAccountIDForPeerKey(ctx, peerKey.String())
 	if err != nil {
-		// nolint:staticcheck
+		//nolint:staticcheck
 		ctx = context.WithValue(ctx, nbContext.AccountIDKey, "UNKNOWN")
 		log.WithContext(ctx).Tracef("peer %s is not registered", peerKey.String())
 		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
@@ -228,7 +228,7 @@ func (s *Server) Job(srv proto.ManagementService_JobServer) error {
 		}
 		return err
 	}
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbContext.AccountIDKey, accountID)
 	peer, err := s.accountManager.GetStore().GetPeerByPeerPubKey(ctx, store.LockingStrengthNone, peerKey.String())
 	if err != nil {
@@ -285,12 +285,12 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		s.appMetrics.GRPCMetrics().CountSyncRequest()
 	}
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbContext.PeerIDKey, peerKey.String())
 
 	accountID, err := s.accountManager.GetAccountIDForPeerKey(ctx, peerKey.String())
 	if err != nil {
-		// nolint:staticcheck
+		//nolint:staticcheck
 		ctx = context.WithValue(ctx, nbContext.AccountIDKey, "UNKNOWN")
 		log.WithContext(ctx).Tracef("peer %s is not registered", peerKey.String())
 		if errStatus, ok := internalStatus.FromError(err); ok && errStatus.Type() == internalStatus.NotFound {
@@ -301,7 +301,7 @@ func (s *Server) Sync(req *proto.EncryptedMessage, srv proto.ManagementService_S
 		return err
 	}
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbContext.AccountIDKey, accountID)
 
 	start := time.Now()
@@ -653,6 +653,8 @@ func extractPeerMeta(ctx context.Context, meta *proto.PeerSystemMeta) nbpeer.Pee
 			BlockInbound:          meta.GetFlags().GetBlockInbound(),
 			LazyConnectionEnabled: meta.GetFlags().GetLazyConnectionEnabled(),
 			DisableIPv6:           meta.GetFlags().GetDisableIPv6(),
+			PQMLKEMEnabled:        meta.GetFlags().GetPqMlkemEnabled(),
+			PQMLKEMStrict:         meta.GetFlags().GetPqMlkemStrict(),
 		},
 		Files:              files,
 		Capabilities:       capabilitiesToInt32(meta.GetCapabilities()),
@@ -1027,7 +1029,7 @@ func (s *Server) sendInitialSync(ctx context.Context, peerKey wgtypes.Key, peer 
 		// because it dispatches by capability before computing.
 		//
 		// TODO: refactor SyncPeer / SyncAndMarkPeer / their mocks + manager
-		// interfaces to return PeerNetworkMapResult so the initial-sync path
+		// interfaces to return the components shape so the initial-sync path
 		// stops doing duplicate work. Deferred until the client-side
 		// decoder lands and there's a real deployment of capability=3 peers
 		// worth optimizing for.
@@ -1310,9 +1312,9 @@ func (s *Server) Logout(ctx context.Context, req *proto.EncryptedMessage) (*prot
 		return nil, mapError(ctx, err)
 	}
 
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbContext.PeerIDKey, peer.ID)
-	// nolint:staticcheck
+	//nolint:staticcheck
 	ctx = context.WithValue(ctx, nbContext.AccountIDKey, peer.AccountID)
 
 	userID := peer.UserID

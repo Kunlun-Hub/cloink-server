@@ -440,11 +440,7 @@ func TestNewAccount(t *testing.T) {
 }
 
 func TestAccountManager_GetOrCreateAccountByUser(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID, Domain: ""})
 	if err != nil {
@@ -637,8 +633,7 @@ func TestDefaultAccountManager_GetAccountIDFromToken(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			manager, _, err := createManager(t)
-			require.NoError(t, err, "unable to create account manager")
+			manager, _ := createManagerWithNetworkMapStore(t)
 
 			accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: testCase.inputInitUserParams.UserId, Domain: testCase.inputInitUserParams.Domain})
 			require.NoError(t, err, "create init user failed")
@@ -678,8 +673,7 @@ func TestDefaultAccountManager_SyncUserJWTGroups(t *testing.T) {
 	userId := "user-id"
 	domain := "test.domain"
 	_ = newAccountWithId(context.Background(), "", userId, domain, "", "", false)
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userId, Domain: domain})
 	require.NoError(t, err, "create init user failed")
 	// as initAccount was created without account id we have to take the id after account initialization
@@ -761,11 +755,7 @@ func TestDefaultAccountManager_SyncUserJWTGroups(t *testing.T) {
 }
 
 func TestAccountManager_PrivateAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userId := "test_user"
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userId, Domain: ""})
@@ -787,11 +777,7 @@ func TestAccountManager_PrivateAccount(t *testing.T) {
 }
 
 func TestAccountManager_SetOrUpdateDomain(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userId := "test_user"
 	domain := "hotmail.com"
@@ -824,11 +810,7 @@ func TestAccountManager_SetOrUpdateDomain(t *testing.T) {
 }
 
 func TestAccountManager_GetAccountByUserID(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userId := "test_user"
 
@@ -865,15 +847,14 @@ func (m setupOwnerInstanceManager) CreateOwnerUser(context.Context, string, stri
 func TestSetupOwner_SingleAccountMode_LaterUsersJoinSetupAccount(t *testing.T) {
 	t.Setenv(instance.SetupPATEnabledEnvKey, "true")
 
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 	manager.singleAccountMode = true
 	manager.singleAccountModeDomain = "netbird.selfhosted"
 
 	ctx := context.Background()
 	owner := &idp.UserData{ID: "owner", Email: "owner@example.com", Name: "Owner"}
 	setup := instance.NewSetupService(setupOwnerInstanceManager{user: owner}, manager)
-	_, err = setup.SetupOwner(ctx, owner.Email, "password", owner.Name, instance.SetupOptions{CreatePAT: true})
+	_, err := setup.SetupOwner(ctx, owner.Email, "password", owner.Name, instance.SetupOptions{CreatePAT: true})
 	require.NoError(t, err)
 
 	ownerAccountID, err := manager.Store.GetAccountIDByUserID(ctx, store.LockingStrengthNone, owner.ID)
@@ -904,11 +885,7 @@ func createAccount(am *DefaultAccountManager, accountID, userID, domain string) 
 }
 
 func TestAccountManager_GetAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	expectedId := "test_account"
 	userId := "account_creator"
@@ -942,11 +919,7 @@ func TestAccountManager_GetAccount(t *testing.T) {
 }
 
 func TestAccountManager_DeleteAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	expectedId := "test_account"
 	userId := "account_creator"
@@ -1011,8 +984,7 @@ func TestAccountManager_DeleteAccount(t *testing.T) {
 }
 
 func TestAccountManager_DeleteAccount_RunsDeletionHooks(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ownerID := "account_creator"
 	account, err := createAccount(manager, "test_account", ownerID, "")
@@ -1041,8 +1013,7 @@ func TestAccountManager_DeleteAccount_RunsDeletionHooks(t *testing.T) {
 }
 
 func TestAccountManager_DeleteAccount_DeletionHookErrorAbortsDeletion(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ownerID := "account_creator"
 	account, err := createAccount(manager, "test_account", ownerID, "")
@@ -1074,8 +1045,7 @@ func TestAccountManager_DeleteAccount_DeletionHookErrorAbortsDeletion(t *testing
 }
 
 func TestAccountManager_AddAccountDeletionHook_RejectsNil(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	assert.PanicsWithValue(t, "nil account deletion hook", func() {
 		manager.AddAccountDeletionHook(nil)
@@ -1083,8 +1053,7 @@ func TestAccountManager_AddAccountDeletionHook_RejectsNil(t *testing.T) {
 }
 
 func TestAccountManager_DeleteAccount_DeletionHooksSkippedWithoutPermission(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ownerID := "account_creator"
 	account, err := createAccount(manager, "test_account", ownerID, "")
@@ -1118,11 +1087,7 @@ func BenchmarkTest_GetAccountWithclaims(b *testing.B) {
 		DomainCategory: types.PublicCategory,
 	}
 
-	am, _, err := createManager(b)
-	if err != nil {
-		b.Fatal(err)
-		return
-	}
+	am, _ := createManagerWithNetworkMapStore(b)
 	id, err := am.getAccountIDWithAuthorizationClaims(context.Background(), claims)
 	if err != nil {
 		b.Fatal(err)
@@ -1209,11 +1174,7 @@ func genUsers(p string, n int) map[string]*types.User {
 }
 
 func TestAccountManager_AddPeer(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	userID := "testingUser"
 	account, err := createAccount(manager, "test_account", userID, "netbird.cloud")
@@ -1279,11 +1240,7 @@ func TestAccountManager_AddPeer(t *testing.T) {
 }
 
 func TestAccountManager_AddPeerWithUserID(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID, Domain: "netbird.cloud"})
 	if err != nil {
@@ -1640,11 +1597,7 @@ func testAccountManager_NetworkUpdates_DeleteGroup(t *testing.T) {
 }
 
 func TestAccountManager_DeletePeer(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := createAccount(manager, "test_account", userID, "netbird.cloud")
 	if err != nil {
@@ -1722,8 +1675,7 @@ func (r *deletionRecorder) ForgetAccount(accountID string) {
 }
 
 func TestAccountManager_DeletePeer_ForgetsPeerConnection(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 	recorder := &deletionRecorder{Controller: manager.peerLiveness}
 	manager.peerLiveness = recorder
 
@@ -1747,8 +1699,7 @@ func TestAccountManager_DeletePeer_ForgetsPeerConnection(t *testing.T) {
 }
 
 func TestDeletePeers_ForgetsPeerConnectionOnlyAfterCommit(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 	recorder := &deletionRecorder{Controller: manager.peerLiveness}
 	manager.peerLiveness = recorder
 
@@ -1785,8 +1736,7 @@ func TestDeletePeers_ForgetsPeerConnectionOnlyAfterCommit(t *testing.T) {
 }
 
 func TestAccountManager_DeleteAccount_ForgetsLivenessRegistry(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 	recorder := &deletionRecorder{Controller: manager.peerLiveness}
 	manager.peerLiveness = recorder
 
@@ -1819,10 +1769,7 @@ func getEvent(t *testing.T, accountID string, manager nbAccount.Manager, eventTy
 }
 
 func TestGetUsersFromAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	users := map[string]*types.User{"1": {Id: "1", Role: types.UserRoleOwner}, "2": {Id: "2", Role: "user"}, "3": {Id: "3", Role: "user"}}
 	accountId := "test_account_id"
@@ -2063,8 +2010,7 @@ func hasNilField(x interface{}) error {
 }
 
 func TestDefaultAccountManager_DefaultAccountSettings(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2078,10 +2024,9 @@ func TestDefaultAccountManager_DefaultAccountSettings(t *testing.T) {
 }
 
 func TestDefaultAccountManager_UpdatePeer_PeerLoginExpiration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
-	_, err = manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
+	_, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
 
 	key, err := wgtypes.GenerateKey()
@@ -2134,8 +2079,7 @@ func TestDefaultAccountManager_UpdatePeer_PeerLoginExpiration(t *testing.T) {
 }
 
 func TestDefaultAccountManager_MarkPeerConnected_PeerLoginExpiration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2177,8 +2121,7 @@ func TestDefaultAccountManager_MarkPeerConnected_PeerLoginExpiration(t *testing.
 }
 
 func TestDefaultAccountManager_SchedulePeerLoginExpiration_IncludesOfflinePeers(t *testing.T) {
-	manager, updateManager, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, updateManager := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2219,8 +2162,7 @@ func TestDefaultAccountManager_SchedulePeerLoginExpiration_IncludesOfflinePeers(
 }
 
 func TestDefaultAccountManager_SchedulePeerLoginExpiration_DetachesRequestContext(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2248,8 +2190,7 @@ func TestDefaultAccountManager_SchedulePeerLoginExpiration_DetachesRequestContex
 }
 
 func TestDefaultAccountManager_ExpireAndUpdatePeers_SkipsPeerThatLoggedInAgain(t *testing.T) {
-	manager, updateManager, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, updateManager := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2298,8 +2239,7 @@ func TestDefaultAccountManager_ExpireAndUpdatePeers_SkipsPeerThatLoggedInAgain(t
 }
 
 func TestDefaultAccountManager_ExpirePeerIfStillDue_ReleasesConnection(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
@@ -2340,8 +2280,7 @@ func (s *afterTransactionStore) ExecuteInTransaction(ctx context.Context, f func
 }
 
 func TestDefaultAccountManager_ExpirePeerIfStillDue_KeepsSessionConnectedAfterCommit(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 	ctx := context.Background()
 
 	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
@@ -2409,8 +2348,7 @@ func setPeerLogin(t *testing.T, manager *DefaultAccountManager, accountID, peerK
 }
 
 func TestDefaultAccountManager_MarkPeerDisconnected_SchedulesInactivityExpiration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2465,8 +2403,7 @@ func TestDefaultAccountManager_MarkPeerDisconnected_SchedulesInactivityExpiratio
 }
 
 func TestDefaultAccountManager_PeerConnect_KeepsScheduledInactivityExpiration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2516,8 +2453,7 @@ func TestDefaultAccountManager_PeerConnect_KeepsScheduledInactivityExpiration(t 
 }
 
 func TestDefaultAccountManager_MarkPeerDisconnected_SkipsInactivityExpirationWhenDisabled(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2571,8 +2507,7 @@ func TestDefaultAccountManager_MarkPeerDisconnected_SkipsInactivityExpirationWhe
 }
 
 func TestDefaultAccountManager_OnPeerDisconnected_LastSeenCheck(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2661,8 +2596,7 @@ func TestDefaultAccountManager_OnPeerDisconnected_LastSeenCheck(t *testing.T) {
 // The contract is that the highest token always wins and is what remains
 // in the store, regardless of execution order.
 func TestDefaultAccountManager_MarkPeerConnected_ConcurrentRace(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to get account")
@@ -2726,10 +2660,9 @@ func TestDefaultAccountManager_MarkPeerConnected_ConcurrentRace(t *testing.T) {
 }
 
 func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginExpiration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
-	_, err = manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
+	_, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
 
 	key, err := wgtypes.GenerateKey()
@@ -2788,8 +2721,7 @@ func TestDefaultAccountManager_UpdateAccountSettings_PeerLoginExpiration(t *test
 }
 
 func TestDefaultAccountManager_UpdateAccountSettings(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2824,9 +2756,65 @@ func TestDefaultAccountManager_UpdateAccountSettings(t *testing.T) {
 	require.Error(t, err, "expecting to fail when providing PeerLoginExpiration more than 180 days")
 }
 
+func TestDefaultAccountManager_UpdateAccountSettings_PQMLKEMMode(t *testing.T) {
+	manager, _ := createManagerWithNetworkMapStore(t)
+	ctx := context.Background()
+
+	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
+	require.NoError(t, err)
+
+	update := func(mode types.PQMLKEMMode) error {
+		_, err := manager.UpdateAccountSettings(ctx, accountID, userID, &types.Settings{
+			PeerLoginExpiration: time.Hour,
+			Extra:               &types.ExtraSettings{},
+			PQMLKEMMode:         mode,
+		})
+		return err
+	}
+	storedMode := func() types.PQMLKEMMode {
+		account, err := manager.Store.GetAccount(ctx, accountID)
+		require.NoError(t, err)
+		return account.Settings.PQMLKEMMode
+	}
+
+	require.NoError(t, update(types.PQMLKEMModeStrict))
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode())
+
+	require.NoError(t, update(""))
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode(), "an omitted mode must keep the current one")
+
+	err = update("bogus")
+	require.Error(t, err)
+	sErr, ok := status.FromError(err)
+	require.True(t, ok)
+	assert.Equal(t, status.InvalidArgument, sErr.Type())
+	assert.Equal(t, types.PQMLKEMModeStrict, storedMode(), "a rejected mode must not be stored")
+
+	require.NoError(t, update(types.PQMLKEMModeOff))
+	assert.Equal(t, types.PQMLKEMModeOff, storedMode())
+
+	var modeEvents []*activity.Event
+	require.Eventually(t, func() bool {
+		events, err := manager.GetEvents(ctx, accountID, userID)
+		require.NoError(t, err)
+		modeEvents = modeEvents[:0]
+		for _, event := range events {
+			if event.Activity == activity.AccountPQMLKEMModeUpdated {
+				modeEvents = append(modeEvents, event)
+			}
+		}
+		return len(modeEvents) >= 2
+	}, time.Second, 10*time.Millisecond)
+	require.Len(t, modeEvents, 2, "only the two real mode changes are recorded")
+	slices.SortFunc(modeEvents, func(a, b *activity.Event) int { return a.Timestamp.Compare(b.Timestamp) })
+	assert.Equal(t, types.PQMLKEMModeOff, modeEvents[0].Meta["old_mode"])
+	assert.Equal(t, types.PQMLKEMModeStrict, modeEvents[0].Meta["new_mode"])
+	assert.Equal(t, types.PQMLKEMModeStrict, modeEvents[1].Meta["old_mode"])
+	assert.Equal(t, types.PQMLKEMModeOff, modeEvents[1].Meta["new_mode"])
+}
+
 func TestDefaultAccountManager_UpdateAccountSettings_OmittedExtraSkipsIntegration(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -2912,8 +2900,7 @@ func TestDefaultAccountManager_UpdateAccountSettings_PeerApproval(t *testing.T) 
 }
 
 func TestDefaultAccountManager_UpdateAccountSettings_DNSDomainConflict(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -3616,8 +3603,7 @@ func TestAccount_GetNextInactivePeerExpiration(t *testing.T) {
 
 func TestAccount_SetJWTGroups(t *testing.T) {
 	t.Setenv("NETBIRD_STORE_ENGINE", "postgres")
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	// create a new account
 	account := &types.Account{
@@ -3683,7 +3669,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			Groups:    []string{"group3"},
 			IsPAT:     true,
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user1")
@@ -3732,7 +3718,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{"group1"},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user1")
@@ -3750,7 +3736,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{"group1", "group2"},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user1")
@@ -3764,7 +3750,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{"group2"},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user1")
@@ -3778,7 +3764,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{"group1", "group3"},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		groups, err := manager.Store.GetAccountGroups(context.Background(), store.LockingStrengthNone, "accountID")
@@ -3806,7 +3792,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user1")
@@ -3821,7 +3807,7 @@ func TestAccount_SetJWTGroups(t *testing.T) {
 			AccountId: "accountID",
 			Groups:    []string{},
 		}
-		err = manager.SyncUserJWTGroups(context.Background(), claims)
+		err := manager.SyncUserJWTGroups(context.Background(), claims)
 		assert.NoError(t, err, "unable to sync jwt groups")
 
 		user, err := manager.Store.GetUserByUserID(context.Background(), store.LockingStrengthNone, "user2")
@@ -3903,10 +3889,12 @@ func TestAccount_UserGroupsRemoveFromPeers(t *testing.T) {
 //	Fatalf(format string, args ...interface{})
 // }
 
+// createManager builds a manager backed by a fresh test store without the
+// twin network-map store, for tests that exercise the account-level paths.
 func createManager(t testing.TB) (*DefaultAccountManager, *update_channel.PeersUpdateManager, error) {
 	t.Helper()
 
-	store, err := createStore(t)
+	store, err := createStoreAt(t, t.TempDir())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -3926,7 +3914,13 @@ func createManagerWithNetworkMapStore(t testing.TB) (*DefaultAccountManager, *up
 	store, err := createStoreAt(t, dataDir)
 	require.NoError(t, err)
 
-	nmdataStore, err := networkmapdbfactory.NewNetworkMapDBStore(context.Background(), types.SqliteStoreEngine, dataDir, MockIntegratedValidator{}, newSettingsMockManager(t), nil, nil)
+	nmapStoreConfig, err := networkmapdb.NewNetworkMapDBStoreConfig().
+		WithKind(types.SqliteStoreEngine).
+		WithSqliteDataDir(dataDir).
+		Finish()
+	require.NoError(t, err)
+
+	nmdataStore, err := networkmapdbfactory.NewNetworkMapDBStore(context.Background(), nmapStoreConfig, MockIntegratedValidator{}, newSettingsMockManager(t), nil, nil)
 	require.NoError(t, err)
 	sqliteStore, ok := nmdataStore.Store.(*networkmap_sqlite.SqliteStore)
 	require.True(t, ok, "network map store is %T, want *networkmap_sqlite.SqliteStore", nmdataStore.Store)
@@ -4030,6 +4024,7 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 
 	updateManager := update_channel.NewPeersUpdateManager(metrics)
 	requestBuffer := NewAccountRequestBuffer(ctx, store)
+
 	networkMapController := controller.NewController(ctx, store, metrics, updateManager, requestBuffer, MockIntegratedValidator{}, settingsMockManager, "netbird.cloud", ephemeral_manager.NewEphemeralManager(store, peers.NewManager(store, permissionsManager, peerLiveness)), &config.Config{}, nmdataStore)
 	manager, err := BuildManager(ctx, &config.Config{}, store, networkMapController, job.NewJobManager(nil, store, peersManager), nil, "", eventStore, nil, false, MockIntegratedValidator{}, metrics, settingsMockManager, permissionsManager, false, cacheStore, peerLiveness)
 	if err != nil {
@@ -4050,12 +4045,18 @@ func buildTestManager(t testing.TB, store store.Store, nmdataStore *networkmapdb
 	return manager, updateManager, nil
 }
 
-func createStore(t testing.TB) (store.Store, error) {
-	t.Helper()
-	return createStoreAt(t, t.TempDir())
+// peerNetworkMap returns the network map the controller computes for peerID in
+// its account.
+func peerNetworkMap(ctx context.Context, am *DefaultAccountManager, peerID string) (*types.NetworkMap, error) {
+	accountID, err := am.Store.GetAccountIDByPeerID(ctx, store.LockingStrengthNone, peerID)
+	if err != nil {
+		return nil, err
+	}
+	networkMap, _, _, err := am.networkMapController.GetValidatedPeerWithMap(ctx, false, accountID, peerID)
+	return networkMap, err
 }
 
-func createStoreAt(t testing.TB, dataDir string) (store.Store, error) {
+func createStoreAt(t testing.TB, dataDir string) (*store.SqlStore, error) {
 	t.Helper()
 	store, cleanUp, err := store.NewTestStoreFromSQL(context.Background(), "", dataDir)
 	if err != nil {
@@ -4083,14 +4084,11 @@ func waitTimeout(wg *sync.WaitGroup, timeout time.Duration) bool {
 func setupNetworkMapTest(t *testing.T) (*DefaultAccountManager, *update_channel.PeersUpdateManager, *types.Account, *nbpeer.Peer, *nbpeer.Peer, *nbpeer.Peer) {
 	t.Helper()
 
-	manager, updateManager, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, updateManager := createManagerWithNetworkMapStore(t)
 
 	account := newAccountWithId(context.Background(), "test_account", userID, "", "", "", false)
 	account.Network.Net = net.IPNet{IP: net.IPv4(100, 64, 0, 0).To4(), Mask: net.CIDRMask(16, 32)}
-	if err = manager.Store.SaveAccount(context.Background(), account); err != nil {
+	if err := manager.Store.SaveAccount(context.Background(), account); err != nil {
 		t.Fatal(err)
 	}
 
@@ -4439,11 +4437,7 @@ func TestMain(m *testing.M) {
 }
 
 func Test_GetCreateAccountByPrivateDomain(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	initiatorId := "test-user"
@@ -4485,11 +4479,7 @@ func Test_GetCreateAccountByPrivateDomain(t *testing.T) {
 }
 
 func Test_UpdateToPrimaryAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-		return
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	initiatorId := "test-user"
@@ -4515,8 +4505,7 @@ func Test_UpdateToPrimaryAccount(t *testing.T) {
 }
 
 func TestDefaultAccountManager_IsCacheCold(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	t.Run("memory cache", func(t *testing.T) {
 		t.Run("should always return true", func(t *testing.T) {
@@ -4565,8 +4554,7 @@ func TestDefaultAccountManager_IsCacheCold(t *testing.T) {
 }
 
 func TestDefaultAccountManager_WarmupIDPCacheFillsMissingEmailAndName(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	account, err := manager.GetOrCreateAccountByUser(ctx, auth.UserAuth{UserId: "owner"})
@@ -4624,8 +4612,7 @@ func TestDefaultAccountManager_WarmupIDPCacheFillsMissingEmailAndName(t *testing
 }
 
 func TestDefaultAccountManager_FillMissingEmailAndNameContinuesAfterFailure(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	account, err := manager.GetOrCreateAccountByUser(ctx, auth.UserAuth{UserId: "owner"})
@@ -4664,8 +4651,7 @@ func (s *failingFillStore) FillUserEmailAndName(ctx context.Context, accountID, 
 }
 
 func TestDefaultAccountManager_LoginFillsEmailAndNameFromIdP(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	var lookups []string
 	manager.idpManager = &idp.MockIDP{
@@ -4711,14 +4697,13 @@ func TestDefaultAccountManager_LoginFillsEmailAndNameFromIdP(t *testing.T) {
 	assert.Equal(t, []string{"public-user", "private-user", "domain-user", "idp-down"}, lookups,
 		"only new users whose token lacks email or name must be looked up")
 
-	_, err = manager.getAccountIDWithAuthorizationClaims(ctx, public(auth.UserAuth{UserId: "public-user"}))
+	_, err := manager.getAccountIDWithAuthorizationClaims(ctx, public(auth.UserAuth{UserId: "public-user"}))
 	require.NoError(t, err)
 	assert.Len(t, lookups, 4, "a returning user must not be looked up")
 }
 
 func TestPropagateUserGroupMemberships(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	initiatorId := "test-user"
@@ -4850,8 +4835,7 @@ func TestPropagateUserGroupMemberships(t *testing.T) {
 }
 
 func TestDefaultAccountManager_GetAccountOnboarding(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err)
@@ -4882,8 +4866,7 @@ func TestDefaultAccountManager_GetAccountOnboarding(t *testing.T) {
 }
 
 func TestDefaultAccountManager_UpdateAccountOnboarding(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	account, err := manager.GetOrCreateAccountByUser(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err)
@@ -4921,8 +4904,7 @@ func TestDefaultAccountManager_UpdateAccountOnboarding(t *testing.T) {
 }
 
 func TestDefaultAccountManager_UpdatePeerIP(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err, "unable to create an account")
@@ -5008,8 +4990,7 @@ func TestDefaultAccountManager_UpdatePeerIP(t *testing.T) {
 }
 
 func TestDefaultAccountManager_UpdatePeerIP_ReloadsTargetingServices(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
@@ -5109,10 +5090,7 @@ func TestDefaultAccountManager_UpdatePeerIP_ReloadsTargetingServices(t *testing.
 }
 
 func TestAddNewUserToDomainAccountWithApproval(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	// Create a domain-based account with user approval enabled
 	existingAccountID := "existing-account"
@@ -5120,7 +5098,7 @@ func TestAddNewUserToDomainAccountWithApproval(t *testing.T) {
 	account.Settings.Extra = &types.ExtraSettings{
 		UserApprovalRequired: true,
 	}
-	err = manager.Store.SaveAccount(context.Background(), account)
+	err := manager.Store.SaveAccount(context.Background(), account)
 	require.NoError(t, err)
 
 	// Set the account as domain primary account
@@ -5155,10 +5133,7 @@ func TestAddNewUserToDomainAccountWithApproval(t *testing.T) {
 }
 
 func TestAddNewUserToDomainAccountWithoutApproval(t *testing.T) {
-	manager, _, err := createManager(t)
-	if err != nil {
-		t.Fatal(err)
-	}
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	// Create a domain-based account without user approval
 	ownerUserAuth := auth.UserAuth{
@@ -5203,8 +5178,7 @@ func TestAddNewUserToDomainAccountWithoutApproval(t *testing.T) {
 // The deadlock occurs because ReloadAllServicesForAccount is called inside a DB
 // transaction but uses the main store connection, which blocks on the transaction lock.
 func TestDefaultAccountManager_UpdateAccountSettings_NetworkRangeChange(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err)
@@ -5232,8 +5206,7 @@ func TestDefaultAccountManager_UpdateAccountSettings_NetworkRangeChange(t *testi
 }
 
 func TestDefaultAccountManager_UpdateAccountSettings_NetworkRangeChangeReloadsDetached(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: userID})
 	require.NoError(t, err)
@@ -5674,8 +5647,7 @@ func TestDefaultAccountManager_PeerLifecycleWebhooks(t *testing.T) {
 }
 
 func TestDefaultAccountManager_ExpirationJobsStopForDeletedAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
@@ -5698,8 +5670,7 @@ func TestDefaultAccountManager_ExpirationJobsStopForDeletedAccount(t *testing.T)
 }
 
 func TestDefaultAccountManager_ExpirationJobsStopWhenDisabledForAccount(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err, "unable to create account manager")
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	ctx := context.Background()
 	accountID, err := manager.GetAccountIDByUserID(ctx, auth.UserAuth{UserId: userID})
@@ -5770,8 +5741,7 @@ func TestDefaultAccountManager_UpdatePeerIP_BumpsNetworkSerial(t *testing.T) {
 }
 
 func TestDefaultAccountManager_SyncUserJWTGroups_BumpsNetworkSerialWithoutPropagation(t *testing.T) {
-	manager, _, err := createManager(t)
-	require.NoError(t, err)
+	manager, _ := createManagerWithNetworkMapStore(t)
 
 	accountID, err := manager.GetAccountIDByUserID(context.Background(), auth.UserAuth{UserId: "jwt-user", Domain: "test.domain"})
 	require.NoError(t, err)

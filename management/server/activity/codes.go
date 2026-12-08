@@ -303,6 +303,10 @@ const (
 	// MCPSessionRevokedOnTokenReuse indicates that an MCP session was revoked because a refresh token or an authorization code was used twice
 	MCPSessionRevokedOnTokenReuse Activity = 149
 
+	// AccountPQMLKEMModeUpdated indicates that a user changed the minimum ML-KEM post-quantum mode of the account.
+	// Upstream assigns 149, but MCPSessionRevokedOnTokenReuse already holds it in this fork, so keep 150.
+	AccountPQMLKEMModeUpdated Activity = 150
+
 	AccountDeleted Activity = 99999
 )
 
@@ -491,6 +495,8 @@ var activityMap = map[Activity]Code{
 	MCPClientSignedIn:             {"MCP client signed in", "mcp.session.start"},
 	MCPClientSignedOut:            {"MCP client signed out", "mcp.session.revoke"},
 	MCPSessionRevokedOnTokenReuse: {"MCP session revoked after token reuse", "mcp.session.replay"},
+
+	AccountPQMLKEMModeUpdated: {"Account post-quantum ML-KEM mode updated", "account.setting.pq.mlkem.mode.update"},
 }
 
 // StringCode returns a string code of the activity

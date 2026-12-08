@@ -70,7 +70,7 @@ func TestWGWatcher_CheckSuccessCallback(t *testing.T) {
 		defer close(done)
 		watcher.EnableWgWatcher(ctx, time.Now(), func() {}, func(when time.Time) {
 			firstHandshake <- struct{}{}
-		}, func() {
+		}, func(time.Time) {
 			select {
 			case checkSuccess <- struct{}{}:
 			default:
@@ -175,7 +175,7 @@ func TestWGWatcher_ResetRequiresFreshHandshake(t *testing.T) {
 		defer close(done)
 		watcher.EnableWgWatcher(ctx, time.Now(), func() {
 			disconnected <- struct{}{}
-		}, func(time.Time) {}, func() {
+		}, func(time.Time) {}, func(time.Time) {
 			select {
 			case checkSuccess <- struct{}{}:
 			default:
@@ -239,7 +239,7 @@ func TestWGWatcher_ResetAcceptsImmediateFreshHandshake(t *testing.T) {
 		defer close(done)
 		watcher.EnableWgWatcher(ctx, time.Now(), func() {
 			disconnected <- struct{}{}
-		}, func(time.Time) {}, func() {
+		}, func(time.Time) {}, func(time.Time) {
 			select {
 			case checkSuccess <- struct{}{}:
 			default:

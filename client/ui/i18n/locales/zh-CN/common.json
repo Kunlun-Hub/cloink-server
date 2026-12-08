@@ -1510,5 +1510,23 @@
     },
     "error.profile_unowned": {
         "message": "此配置文件尚未设置所有者。"
+    },
+    "settings.pendingReconnect": {
+        "message": "重新连接后生效。"
+    },
+    "networks.clientRoutesDisabled.message": {
+        "message": "客户端路由已禁用，因此无法使用资源。请在设置中启用客户端路由。"
+    },
+    "networks.clientRoutesDisabled.managed": {
+        "message": "客户端路由已被管理员禁用，因此无法使用资源。"
+    },
+    "networks.clientRoutesDisabled.enablePending": {
+        "message": "已在设置中启用客户端路由。请重新连接以使用资源。"
+    },
+    "networks.clientRoutesDisabled.disablePending": {
+        "message": "已在设置中禁用客户端路由。重新连接前资源仍保持可用。"
+    },
+    "exitNodes.card.statusClientRoutesDisabled": {
+        "message": "客户端路由已禁用"
     }
 }
