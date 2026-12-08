@@ -54,6 +54,11 @@ docker compose version
 | 8443 | TCP | Dashboard / Management API / gRPC / Dex / Relay 的 HTTPS |
 | 3478 | UDP | STUN |
 
+8443 上的管理端 h2c 路由必须同时覆盖 management、signal、proxy、flow 四个 gRPC
+服务（`/management.ManagementService/`、`/signalexchange.SignalExchange/`、
+`/management.ProxyService/`、`/flow.FlowService/`）；漏掉任一前缀该服务会被
+dashboard 兜底路由命中并返回 404，例如 flow 流会报 `should have headers`。
+
 **不需要 80/443**：没有发布这两个端口；acme 模式走 DNS-01，custom 模式直接加载
 证书文件。
 
