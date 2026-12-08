@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -231,6 +232,11 @@ func quarantine(path string, count *int) error {
 }
 
 func syncDir(path string) error {
+	// Windows has no directory fsync: FlushFileBuffers on a directory handle
+	// fails with access denied. File contents are synced before the rename.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
 	dir, err := os.Open(path)
 	if err != nil {
 		return err

@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -37,7 +38,10 @@ func TestOutboxRecoversAndDeletesAcknowledgedEvent(t *testing.T) {
 	require.True(t, outbox.TryStoreEvent(event))
 	info, err := os.Stat(filepath.Join(testOutboxDir(stateDir), event.ID.String()+outboxFileExt))
 	require.NoError(t, err)
-	assert.Zero(t, info.Mode().Perm()&0o077)
+	if runtime.GOOS != "windows" {
+		// Windows has no POSIX permission bits to assert against.
+		assert.Zero(t, info.Mode().Perm()&0o077)
+	}
 
 	otherPeer, err := NewOutboxStore(stateDir, []byte("other-peer-public-key"), 2, 4096)
 	require.NoError(t, err)
