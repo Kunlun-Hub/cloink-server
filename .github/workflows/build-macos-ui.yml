@@ -20,6 +20,7 @@ concurrency:
 
 env:
   GORELEASER_VERSION: v2.16.0
+  CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
 
 jobs:
   build-macos-ui:
