@@ -51,6 +51,8 @@ jobs:
     name: CLI ${{ matrix.os }}/${{ matrix.label }}
     needs: prepare
     runs-on: ubuntu-latest
+    env:
+      CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
     strategy:
       fail-fast: false
       matrix:
@@ -114,7 +116,7 @@ jobs:
             build_env+=(GOARM="$TARGET_GOARM")
           fi
           "${build_env[@]}" go build -tags load_wgnt_from_rsrc \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
             -o "$bundle/cloink${TARGET_EXTENSION}" ./client
 
           archive="cloink_${TARGET_OS}_${TARGET_LABEL}_${BUILD_VERSION}.${ARCHIVE_FORMAT}"
@@ -138,6 +140,8 @@ jobs:
     name: Linux amd64 CLI and desktop UI
     needs: prepare
     runs-on: ubuntu-24.04
+    env:
+      CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -184,10 +188,10 @@ jobs:
           bundle="dist/cloink_linux_amd64_${BUILD_VERSION}"
           mkdir -p "$bundle"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags load_wgnt_from_rsrc \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
             -o "$bundle/cloink" ./client
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -tags production \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
             -o "$bundle/cloink-ui" ./client/ui
 
           archive="cloink_linux_amd64_${BUILD_VERSION}.tar.gz"
