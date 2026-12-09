@@ -16,6 +16,12 @@ func TestSqlStoreNetworkTrafficEventsIdempotenceFiltersAndCleanup(t *testing.T) 
 	dbStore, cleanup, err := NewTestStoreFromSQL(ctx, "", t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(cleanup)
+	// Policies carry an account foreign key that Postgres enforces, so the
+	// account has to exist before the policy is created.
+	require.NoError(t, dbStore.SaveAccount(ctx, &types.Account{
+		Id:        "account-1",
+		CreatedAt: time.Now().UTC(),
+	}))
 	require.NoError(t, dbStore.CreatePolicy(ctx, &types.Policy{
 		ID: "policy-1", AccountID: "account-1", Name: "Allow Web",
 		Rules: []*types.PolicyRule{{ID: "rule-1", PolicyID: "policy-1", Name: "HTTPS"}},

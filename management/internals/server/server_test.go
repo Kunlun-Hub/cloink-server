@@ -31,8 +31,13 @@ func (noopEphemeralManager) OnPeerDisconnected(context.Context, *nbpeer.Peer) {}
 func newStartTestServer(t *testing.T, liveness peerliveness.Controller) *BaseServer {
 	t.Helper()
 	t.Setenv(geolocationDisabledKey, "true")
+	// The boot path opens the store before it reaches the TLS material these tests
+	// use to fail the start. Pin SQLite so the test does not depend on the store
+	// engine the CI matrix selects, where Postgres without a DSN exits the process.
+	t.Setenv("NETBIRD_STORE_ENGINE", string(types.SqliteStoreEngine))
 
 	srv := NewServer(&Config{NbConfig: &nbconfig.Config{
+		Datadir:    t.TempDir(),
 		HttpConfig: &nbconfig.HttpServerConfig{CertFile: "missing.pem", CertKey: "missing.key"},
 	}})
 	Inject[peers.Manager](srv, peers.NewMockManager(gomock.NewController(t)))
