@@ -28,6 +28,7 @@ builds:
       - softfloat
     ldflags:
       - -s -w -X github.com/netbirdio/netbird/version.version={{.Version}} -X main.commit={{.Commit}} -X main.date={{.CommitDate}} -X main.builtBy=goreleaser
+      - -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL={{ .Env.CLOINK_RELEASE_API_URL }}
     mod_timestamp: "{{ .CommitTimestamp }}"
     tags:
       - production
