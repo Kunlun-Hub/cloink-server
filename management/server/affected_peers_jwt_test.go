@@ -88,7 +88,7 @@ func TestAffectedPeers_AllowedUsersChange_RefreshesSSHDestinations(t *testing.T)
 // group through policies, instead of fanning out to the whole account.
 func TestAffectedPeers_SyncUserJWTGroups_OnlyAffectedPeersUpdated(t *testing.T) {
 	runPeerUpdateTest(t, func(t *testing.T) {
-		manager, updateManager, account, _, peer2, peer3 := setupNetworkMapTest(t)
+		manager, updateManager, account, peer1, peer2, peer3 := setupNetworkMapTest(t)
 		ctx := context.Background()
 		accountID := account.Id
 
@@ -112,6 +112,19 @@ func TestAffectedPeers_SyncUserJWTGroups_OnlyAffectedPeersUpdated(t *testing.T) 
 		account.Settings.JWTGroupsClaimName = "groups"
 		account.Settings.GroupsPropagationEnabled = true
 		require.NoError(t, manager.Store.SaveAccount(ctx, account))
+
+		// setupNetworkMapTest registers its peers with a setup key owned by userID,
+		// and peers registered with a setup key are attributed to the key owner. A
+		// JWT group change propagates to every peer the user owns, so those peers
+		// are legitimately updated. Detach the peers this test treats as outside
+		// the user's set: peer2 must refresh only as the policy destination, and
+		// peer3 must not refresh at all.
+		for _, p := range []*nbpeer.Peer{peer1, peer2, peer3} {
+			stored, err := manager.Store.GetPeerByID(ctx, store.LockingStrengthNone, accountID, p.ID)
+			require.NoError(t, err)
+			stored.UserID = ""
+			require.NoError(t, manager.Store.SavePeer(ctx, accountID, stored))
+		}
 
 		require.NoError(t, manager.CreateGroup(ctx, accountID, userID, &types.Group{ID: "jwt-grp", Name: "jwt-linked", Issued: types.GroupIssuedJWT, Peers: []string{}}))
 		require.NoError(t, manager.CreateGroup(ctx, accountID, userID, &types.Group{ID: "jwt-dest", Name: "jwt-dest", Peers: []string{peer2.ID}}))
