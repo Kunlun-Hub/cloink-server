@@ -631,6 +631,8 @@ func TestAuthCallback_DeniedUserLoginNotRecorded(t *testing.T) {
 }
 
 func TestAuthCallback_UserDeniedByAccountStatus(t *testing.T) {
+	// The callback carries the i18n key the proxy frontend renders on its access
+	// denied page, not English prose, so the assertions match the keys.
 	tests := []struct {
 		name            string
 		subject         string
@@ -639,23 +641,23 @@ func TestAuthCallback_UserDeniedByAccountStatus(t *testing.T) {
 		{
 			name:            "pending approval",
 			subject:         "pendingUserId",
-			expectErrorDesc: "Your account is pending approval by an administrator",
+			expectErrorDesc: "proxyError.accountPendingApproval",
 		},
 		{
 			name:            "blocked",
 			subject:         "blockedUserId",
-			expectErrorDesc: "Your account is blocked",
+			expectErrorDesc: "proxyError.accountBlocked",
 		},
 		{
 			name:            "unknown to management",
 			subject:         "userMissingFromStoreId",
-			expectErrorDesc: "Service configuration error",
+			expectErrorDesc: "proxyError.serviceConfigError",
 		},
 		{
 			// The account topology stays out of the browser-visible message.
 			name:            "belongs to another account",
 			subject:         "otherAccountUserId",
-			expectErrorDesc: "Service configuration error",
+			expectErrorDesc: "proxyError.serviceConfigError",
 		},
 	}
 
