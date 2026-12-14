@@ -674,11 +674,26 @@
     "settings.security.blockLan.help": {
         "message": "当本设备为对等节点路由流量时，阻止它们访问您的本地网络或其设备。"
     },
+    "settings.security.mlkem.label": {
+        "message": "启用 ML-KEM"
+    },
+    "settings.security.mlkem.help": {
+        "message": "在与其他对等节点的连接中添加后量子密钥交换（ML-KEM-1024）。不能与 Rosenpass 同时运行。"
+    },
+    "settings.security.mlkemStrict.label": {
+        "message": "启用 ML-KEM 严格模式"
+    },
+    "settings.security.mlkemStrict.help": {
+        "message": "在对等节点建立后量子密钥之前阻止与其通信。不支持 ML-KEM 的对等节点将无法连接。"
+    },
     "settings.security.rosenpass.label": {
-        "message": "启用抗量子加密"
+        "message": "启用 Rosenpass"
     },
     "settings.security.rosenpass.help": {
         "message": "在 WireGuard® 之上通过 Rosenpass 添加后量子密钥交换。"
+    },
+    "settings.security.rosenpass.mlkemExclusive": {
+        "message": "不能与 ML-KEM 同时运行。"
     },
     "settings.security.rosenpass.deprecated": {
         "message": "已弃用：Rosenpass 支持可能会在后续版本中移除。"
