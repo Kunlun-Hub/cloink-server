@@ -38,7 +38,7 @@ func TestValidatePasswordResetTokenRejectsTamperedTokens(t *testing.T) {
 		"empty":             "",
 		"too short":         plain[:len(plain)-1],
 		"wrong prefix":      "nbi_" + plain[len(PasswordResetTokenPrefix):],
-		"tampered secret":   plain[:len(PasswordResetTokenPrefix)] + "a" + plain[len(PasswordResetTokenPrefix)+1:],
+		"tampered secret":   plain[:len(PasswordResetTokenPrefix)] + string(tamperByte(plain[len(PasswordResetTokenPrefix)])) + plain[len(PasswordResetTokenPrefix)+1:],
 		"tampered checksum": plain[:len(plain)-1] + string(tamperByte(plain[len(plain)-1])),
 	}
 
