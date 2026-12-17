@@ -17,17 +17,18 @@ func (s *SqlStore) getPolicyRules(ctx context.Context, policyIDs []string) ([]*t
 	if len(policyIDs) == 0 {
 		return nil, nil
 	}
-	const query = `SELECT id, policy_id, name, description, enabled, action, destinations, destination_resource, sources, source_resource, bidirectional, protocol, ports, port_ranges, authorized_groups, authorized_user, session_pub_key, session_display_name FROM policy_rules WHERE policy_id = ANY($1)`
+	// CLOINK: user-acl — select the user-scoped side columns too.
+	const query = `SELECT id, policy_id, name, description, enabled, action, destinations, destination_resource, sources, source_resource, sources_users, destinations_users, bidirectional, protocol, ports, port_ranges, authorized_groups, authorized_user, session_pub_key, session_display_name FROM policy_rules WHERE policy_id = ANY($1)`
 	rows, err := s.pgxPool().Query(ctx, query, policyIDs)
 	if err != nil {
 		return nil, err
 	}
 	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*types.PolicyRule, error) {
 		var r types.PolicyRule
-		var dest, destRes, sources, sourceRes, ports, portRanges, authorizedGroups []byte
+		var dest, destRes, sources, sourceRes, sourcesUsers, destinationsUsers, ports, portRanges, authorizedGroups []byte
 		var enabled, bidirectional sql.NullBool
 		var authorizedUser, sessionPubKey, sessionDisplayName sql.NullString
-		err := row.Scan(&r.ID, &r.PolicyID, &r.Name, &r.Description, &enabled, &r.Action, &dest, &destRes, &sources, &sourceRes, &bidirectional, &r.Protocol, &ports, &portRanges, &authorizedGroups, &authorizedUser, &sessionPubKey, &sessionDisplayName)
+		err := row.Scan(&r.ID, &r.PolicyID, &r.Name, &r.Description, &enabled, &r.Action, &dest, &destRes, &sources, &sourceRes, &sourcesUsers, &destinationsUsers, &bidirectional, &r.Protocol, &ports, &portRanges, &authorizedGroups, &authorizedUser, &sessionPubKey, &sessionDisplayName)
 		if err == nil {
 			if enabled.Valid {
 				r.Enabled = enabled.Bool
@@ -46,6 +47,13 @@ func (s *SqlStore) getPolicyRules(ctx context.Context, policyIDs []string) ([]*t
 			}
 			if sourceRes != nil {
 				_ = json.Unmarshal(sourceRes, &r.SourceResource)
+			}
+			// CLOINK: user-acl — decode the user-scoped sides.
+			if sourcesUsers != nil {
+				_ = json.Unmarshal(sourcesUsers, &r.SourcesUsers)
+			}
+			if destinationsUsers != nil {
+				_ = json.Unmarshal(destinationsUsers, &r.DestinationsUsers)
 			}
 			if ports != nil {
 				_ = json.Unmarshal(ports, &r.Ports)

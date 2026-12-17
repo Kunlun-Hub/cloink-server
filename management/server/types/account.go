@@ -917,7 +917,8 @@ func (a *Account) getAllowedUserIDs() map[string]struct{} {
 
 // PeerSSHEnabledFromPolicies is the network-map-free equivalent of the sshEnabled
 // determination in CalculateNetworkMapFromComponents.
-func PeerSSHEnabledFromPolicies(policies []*Policy, peerID string, peerGroupIDs map[string]struct{}, peerSSHEnabled bool) bool {
+// CLOINK: user-acl — peerUserID lets destination user lists match.
+func PeerSSHEnabledFromPolicies(policies []*Policy, peerID, peerUserID string, peerGroupIDs map[string]struct{}, peerSSHEnabled bool) bool {
 	for _, policy := range policies {
 		if !policy.Enabled {
 			continue
@@ -934,7 +935,7 @@ func PeerSSHEnabledFromPolicies(policies []*Policy, peerID string, peerGroupIDs 
 				continue
 			}
 
-			if ruleHasDestination(rule, peerID, peerGroupIDs) {
+			if ruleHasDestination(rule, peerID, peerUserID, peerGroupIDs) {
 				return true
 			}
 		}
@@ -943,13 +944,22 @@ func PeerSSHEnabledFromPolicies(policies []*Policy, peerID string, peerGroupIDs 
 	return false
 }
 
-func ruleHasDestination(rule *PolicyRule, peerID string, peerGroupIDs map[string]struct{}) bool {
-	if rule.DestinationResource.Type == ResourceTypePeer && rule.DestinationResource.ID != "" {
-		return rule.DestinationResource.ID == peerID
+func ruleHasDestination(rule *PolicyRule, peerID, peerUserID string, peerGroupIDs map[string]struct{}) bool {
+	// CLOINK: user-acl — the destination side unions groups, users and peer resource.
+	if rule.DestinationResource.Type == ResourceTypePeer && rule.DestinationResource.ID != "" && rule.DestinationResource.ID == peerID {
+		return true
 	}
 
 	for _, groupID := range rule.Destinations {
 		if _, ok := peerGroupIDs[groupID]; ok {
+			return true
+		}
+	}
+	if peerUserID == "" {
+		return false
+	}
+	for _, userID := range rule.DestinationsUsers {
+		if userID != "" && userID == peerUserID {
 			return true
 		}
 	}

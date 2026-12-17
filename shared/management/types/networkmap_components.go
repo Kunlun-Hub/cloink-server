@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/netip"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -271,8 +272,8 @@ func (c *NetworkMapComponents) applyPolicyRule(
 	generateResources func(*nmdata.PolicyRule, []*nmdata.Peer, int),
 	state *PeerConnResolveState,
 ) {
-	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, targetPeerID, sourcePostureChecks)
-	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, targetPeerID, nil)
+	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, rule.SourcesUsers, targetPeerID, sourcePostureChecks)
+	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, rule.DestinationsUsers, targetPeerID, nil)
 
 	cb := RuleAuthCallbacks{
 		CollectSSHUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
@@ -290,13 +291,16 @@ func (c *NetworkMapComponents) applyPolicyRule(
 func (c *NetworkMapComponents) resolveRuleEndpoint(
 	resource nmdata.Resource,
 	groups []string,
+	users []string,
 	peerID string,
 	postureChecks []string,
 ) ([]*nmdata.Peer, bool) {
+	// CLOINK: user-acl — union group members, the users' peers and a peer resource.
+	peerIDs := c.getUniquePeerIDsFromGroupsAndUsers(groups, users)
 	if resource.Type == string(ResourceTypePeer) && resource.ID != "" {
-		return c.getPeerFromResource(resource, peerID, postureChecks)
+		peerIDs = appendUniquePeerID(peerIDs, resource.ID)
 	}
-	return c.getAllPeersFromGroups(groups, peerID, postureChecks)
+	return c.filterPolicyPeers(peerIDs, peerID, postureChecks)
 }
 
 // collectAuthorizedUsers populates the target map with authorized user mappings from the rule.
@@ -395,15 +399,49 @@ func (c *NetworkMapComponents) connResourcesGenerator(targetPeer *nmdata.Peer) (
 		}
 }
 
-func (c *NetworkMapComponents) getAllPeersFromGroups(groups []string, peerID string, sourcePostureChecksIDs []string) ([]*nmdata.Peer, bool) {
-	return c.filterPolicyPeers(c.getUniquePeerIDsFromGroupsIDs(groups), peerID, sourcePostureChecksIDs)
+// getUniquePeerIDsFromGroupsAndUsers unions group members with the peers owned by
+// the given account users. CLOINK: user-acl.
+func (c *NetworkMapComponents) getUniquePeerIDsFromGroupsAndUsers(groups, users []string) []string {
+	peerIDs := c.getUniquePeerIDsFromGroupsIDs(groups)
+	if len(users) == 0 {
+		return peerIDs
+	}
+	seen := make(map[string]struct{}, len(peerIDs))
+	ids := make([]string, 0, len(peerIDs))
+	for _, peerID := range peerIDs {
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	matching := make([]string, 0)
+	for peerID, peer := range c.Peers {
+		if nmdata.PeerMatchesAnyUser(peer, users) {
+			matching = append(matching, peerID)
+		}
+	}
+	sort.Strings(matching)
+	for _, peerID := range matching {
+		if _, ok := seen[peerID]; ok {
+			continue
+		}
+		seen[peerID] = struct{}{}
+		ids = append(ids, peerID)
+	}
+	return ids
 }
 
-// getPeerFromResource resolves a rule side that names a peer directly. The peer is
-// subject to the same admission as a group member, so a direct peer behaves exactly
-// like a group holding only that peer.
-func (c *NetworkMapComponents) getPeerFromResource(resource nmdata.Resource, peerID string, sourcePostureChecksIDs []string) ([]*nmdata.Peer, bool) {
-	return c.filterPolicyPeers([]string{resource.ID}, peerID, sourcePostureChecksIDs)
+// appendUniquePeerID returns peerIDs with id appended when it is not present,
+// without mutating a slice that may be shared with a group.
+func appendUniquePeerID(peerIDs []string, id string) []string {
+	if slices.Contains(peerIDs, id) {
+		return peerIDs
+	}
+	out := make([]string, len(peerIDs)+1)
+	copy(out, peerIDs)
+	out[len(peerIDs)] = id
+	return out
 }
 
 // filterPolicyPeers admits the peers of one rule side: known to the components and
@@ -808,6 +846,18 @@ func (c *NetworkMapComponents) getRulePeers(rule *nmdata.PolicyRule, postureChec
 			distPeersWithPolicy[rule.SourceResource.ID] = struct{}{}
 		}
 	}
+	// CLOINK: user-acl — peers owned by source users are distribution peers too.
+	for pID, p := range c.Peers {
+		if pID == peerID || !nmdata.PeerMatchesAnyUser(p, rule.SourcesUsers) {
+			continue
+		}
+		if _, distPeer := distributionPeers[pID]; !distPeer {
+			continue
+		}
+		if p != nil && !c.IsLoginExpired(p) && c.ValidatePostureChecksOnPeer(pID, postureChecks) {
+			distPeersWithPolicy[pID] = struct{}{}
+		}
+	}
 
 	distributionGroupPeers := make([]*nmdata.Peer, 0, len(distPeersWithPolicy))
 	for pID := range distPeersWithPolicy {
@@ -880,10 +930,14 @@ func (c *NetworkMapComponents) processResourcePolicies(
 }
 
 func (c *NetworkMapComponents) getResourcePolicyPeers(policy *nmdata.Policy) []string {
-	if policy.Rules[0].SourceResource.Type == string(ResourceTypePeer) && policy.Rules[0].SourceResource.ID != "" {
-		return []string{policy.Rules[0].SourceResource.ID}
+	// CLOINK: user-acl — union of group members, users' peers and peer resource.
+	// Legacy parity: a peer resource on Rules[0] scopes the side to that rule.
+	rule0 := policy.Rules[0]
+	if rule0.SourceResource.Type == string(ResourceTypePeer) && rule0.SourceResource.ID != "" {
+		peerIDs := c.getUniquePeerIDsFromGroupsAndUsers(rule0.Sources, rule0.SourcesUsers)
+		return appendUniquePeerID(peerIDs, rule0.SourceResource.ID)
 	}
-	return c.getUniquePeerIDsFromGroupsIDs(policy.SourceGroups())
+	return c.getUniquePeerIDsFromGroupsAndUsers(policy.SourceGroups(), policy.SourceUsers())
 }
 
 func (c *NetworkMapComponents) getNetworkResourcesRoutes(resource *nmdata.NetworkResource, peerID string, router *nmdata.NetworkRouter) []*nmdata.Route {
@@ -998,6 +1052,12 @@ func (c *NetworkMapComponents) getPoliciesSourcePeers(policies []*nmdata.Policy)
 
 			if rule.SourceResource.Type == string(ResourceTypePeer) && rule.SourceResource.ID != "" {
 				sourcePeers[rule.SourceResource.ID] = struct{}{}
+			}
+			// CLOINK: user-acl — source users' peers carry route firewall sources.
+			for pID, p := range c.Peers {
+				if nmdata.PeerMatchesAnyUser(p, rule.SourcesUsers) {
+					sourcePeers[pID] = struct{}{}
+				}
 			}
 		}
 	}

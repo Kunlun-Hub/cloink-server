@@ -633,7 +633,7 @@ func TestNetworkMapComponents_DropSSHRuleDoesNotEnableSSH(t *testing.T) {
 
 			assert.False(t, nm.EnableSSH, "drop rule must not enable SSH")
 			assert.Empty(t, nm.AuthorizedUsers, "drop rule must not authorize users")
-			assert.False(t, types.PeerSSHEnabledFromPolicies([]*types.Policy{p}, "peer-dst-1", map[string]struct{}{"group-dst": {}}, true),
+			assert.False(t, types.PeerSSHEnabledFromPolicies([]*types.Policy{p}, "peer-dst-1", "", map[string]struct{}{"group-dst": {}}, true),
 				"PeerSSHEnabledFromPolicies must ignore drop rules")
 		})
 	}

@@ -140,18 +140,18 @@ func ruleEnablesSSHForPeer(c *types.NetworkMapComponents, rule *nmdata.PolicyRul
 	return peer.SSHEnabled && nmdata.PolicyRuleImpliesLegacySSH(rule)
 }
 
-// peerInDestinations reports whether peerID is in any of rule.Destinations'
-// groups (or matches DestinationResource if it's a peer-typed resource —
-// for non-peer types Calculate falls through to group lookup, so we mirror
-// that exactly to avoid silent divergence).
+// peerInDestinations reports whether peerID is in rule.Destinations' groups, is
+// the DestinationResource peer, or is owned by one of DestinationsUsers. Non-peer
+// resources fall through to the group and user lookup, matching Calculate.
+// CLOINK: user-acl — destination users admit the peers they own.
 func peerInDestinations(c *types.NetworkMapComponents, rule *nmdata.PolicyRule, peerID string) bool {
-	if rule.DestinationResource.Type == string(types.ResourceTypePeer) && rule.DestinationResource.ID != "" {
-		return rule.DestinationResource.ID == peerID
+	if rule.DestinationResource.Type == string(types.ResourceTypePeer) && rule.DestinationResource.ID != "" && rule.DestinationResource.ID == peerID {
+		return true
 	}
 	for _, groupID := range rule.Destinations {
 		if c.IsPeerInGroup(peerID, groupID) {
 			return true
 		}
 	}
-	return false
+	return nmdata.PeerMatchesAnyUser(c.Peers[peerID], rule.DestinationsUsers)
 }

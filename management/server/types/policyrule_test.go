@@ -197,3 +197,21 @@ func TestPolicyRuleEqual_EmptySlices(t *testing.T) {
 func TestPolicyRule_EqualComparesAllFields(t *testing.T) {
 	testutil.EqualComparesAllFields(t, (*PolicyRule).Equal)
 }
+
+func TestPolicyRule_CopyIncludesUserLists(t *testing.T) {
+	original := &PolicyRule{
+		ID:                "rule1",
+		PolicyID:          "pol1",
+		SourcesUsers:      []string{"u1", "u2"},
+		DestinationsUsers: []string{"u3"},
+	}
+	copied := original.Copy()
+	assert.True(t, original.Equal(copied))
+	assert.Equal(t, []string{"u1", "u2"}, copied.SourcesUsers)
+	assert.Equal(t, []string{"u3"}, copied.DestinationsUsers)
+
+	copied.SourcesUsers[0] = "changed"
+	copied.DestinationsUsers[0] = "changed"
+	assert.Equal(t, []string{"u1", "u2"}, original.SourcesUsers, "copy must not alias source users")
+	assert.Equal(t, []string{"u3"}, original.DestinationsUsers, "copy must not alias destination users")
+}

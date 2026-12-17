@@ -188,3 +188,43 @@ func TestSqlStore_GetPolicyRulesByResourceID(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"rule-source", "rule-destination"}, ruleIDs, "only rules of the account that reference the resource must be returned")
 }
+
+func TestSqlStore_PolicyRuleUserListsRoundTrip(t *testing.T) {
+	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "../testdata/store.sql", t.TempDir())
+	t.Cleanup(cleanup)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	accountID := "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+
+	policy := &types.Policy{
+		ID:        "policy-user-lists",
+		AccountID: accountID,
+		Enabled:   true,
+		Rules: []*types.PolicyRule{{
+			Enabled:           true,
+			Sources:           []string{"groupA"},
+			SourcesUsers:      []string{"user-src-1", "user-src-2"},
+			Destinations:      []string{"groupC"},
+			DestinationsUsers: []string{"user-dst-1"},
+			Bidirectional:     true,
+			Action:            types.PolicyTrafficActionAccept,
+		}},
+	}
+	require.NoError(t, store.CreatePolicy(ctx, policy))
+
+	saved, err := store.GetPolicyByID(ctx, LockingStrengthNone, accountID, policy.ID)
+	require.NoError(t, err)
+	require.Len(t, saved.Rules, 1)
+	assert.Equal(t, []string{"user-src-1", "user-src-2"}, saved.Rules[0].SourcesUsers)
+	assert.Equal(t, []string{"user-dst-1"}, saved.Rules[0].DestinationsUsers)
+
+	saved.Rules[0].SourcesUsers = []string{"user-src-3"}
+	saved.Rules[0].DestinationsUsers = []string{"user-dst-2"}
+	require.NoError(t, store.SavePolicy(ctx, saved))
+
+	updated, err := store.GetPolicyByID(ctx, LockingStrengthNone, accountID, policy.ID)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"user-src-3"}, updated.Rules[0].SourcesUsers)
+	assert.Equal(t, []string{"user-dst-2"}, updated.Rules[0].DestinationsUsers)
+}

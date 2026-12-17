@@ -194,6 +194,47 @@ func TestPoliciesWritePolicy(t *testing.T) {
 			},
 		},
 		{
+			name:        "WritePolicy POST user lists OK",
+			requestType: http.MethodPost,
+			requestPath: "/api/policies",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{
+                    "Name":"User Policy",
+                    "Rules":[
+                        {
+                            "Name":"User Policy",
+                            "Protocol": "tcp",
+                            "Action": "accept",
+                            "Bidirectional":false,
+							"Sources": ["F"],
+							"sources_users": ["user-1", "user-2"],
+							"Destinations": ["G"],
+							"destinations_users": ["user-3"]
+                        }
+                ]}`)),
+			expectedStatus: http.StatusOK,
+			expectedBody:   true,
+			expectedPolicy: &api.Policy{
+				Id:          str("id-was-set"),
+				Name:        "User Policy",
+				Description: &emptyString,
+				Rules: []api.PolicyRule{
+					{
+						Id:                str("id-was-set"),
+						Name:              "User Policy",
+						Description:       &emptyString,
+						Protocol:          "tcp",
+						Action:            "accept",
+						Bidirectional:     false,
+						Sources:           &[]api.GroupMinimum{{Id: "F"}},
+						SourcesUsers:      &[]string{"user-1", "user-2"},
+						Destinations:      &[]api.GroupMinimum{{Id: "G"}},
+						DestinationsUsers: &[]string{"user-3"},
+					},
+				},
+			},
+		},
+		{
 			name:        "WritePolicy POST Invalid Name",
 			requestType: http.MethodPost,
 			requestPath: "/api/policies",
@@ -238,6 +279,49 @@ func TestPoliciesWritePolicy(t *testing.T) {
 						Bidirectional: true,
 						Sources:       &[]api.GroupMinimum{{Id: "F"}},
 						Destinations:  &[]api.GroupMinimum{{Id: "F"}},
+					},
+				},
+			},
+		},
+		{
+			name:        "WritePolicy PUT user lists OK",
+			requestType: http.MethodPut,
+			requestPath: "/api/policies/id-existed",
+			requestBody: bytes.NewBuffer(
+				[]byte(`{
+                    "ID": "id-existed",
+                    "Name":"Updated User Policy",
+                    "Rules":[
+                        {
+                            "ID": "id-existed",
+                            "Name":"Updated User Policy",
+                            "Protocol": "all",
+                            "Action": "accept",
+                            "Bidirectional":false,
+							"Sources": ["F"],
+							"sources_users": ["user-1"],
+							"Destinations": ["G"],
+							"destinations_users": ["user-2"]
+                        }
+                ]}`)),
+			expectedStatus: http.StatusOK,
+			expectedBody:   true,
+			expectedPolicy: &api.Policy{
+				Id:          str("id-existed"),
+				Name:        "Updated User Policy",
+				Description: &emptyString,
+				Rules: []api.PolicyRule{
+					{
+						Id:                str("id-existed"),
+						Name:              "Updated User Policy",
+						Description:       &emptyString,
+						Protocol:          "all",
+						Action:            "accept",
+						Bidirectional:     false,
+						Sources:           &[]api.GroupMinimum{{Id: "F"}},
+						SourcesUsers:      &[]string{"user-1"},
+						Destinations:      &[]api.GroupMinimum{{Id: "G"}},
+						DestinationsUsers: &[]string{"user-2"},
 					},
 				},
 			},
@@ -307,4 +391,193 @@ func TestPoliciesWritePolicy(t *testing.T) {
 			assert.Equal(t, strings.Trim(string(content), " \n"), string(expected), "content mismatch")
 		})
 	}
+}
+
+func TestPoliciesWritePolicy_UserOnlySides(t *testing.T) {
+	p := initPoliciesTestData()
+
+	body := `{
+        "Name":"User only policy",
+        "Rules":[{
+            "Name":"User only rule",
+            "Protocol":"all",
+            "Action":"accept",
+            "Bidirectional":false,
+            "sources_users":["user-1"],
+            "destinations_users":["user-2"]
+        }]
+    }`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	res := recorder.Result()
+	defer res.Body.Close()
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+
+	var policy api.Policy
+	assert.NoError(t, json.NewDecoder(res.Body).Decode(&policy))
+	if assert.Len(t, policy.Rules, 1) {
+		assert.Equal(t, []string{"user-1"}, *policy.Rules[0].SourcesUsers)
+		assert.Equal(t, []string{"user-2"}, *policy.Rules[0].DestinationsUsers)
+	}
+}
+
+func TestPoliciesWritePolicy_EmptyUserListsOmittedFromResponse(t *testing.T) {
+	p := initPoliciesTestData()
+	body := `{
+        "Name":"Empty user lists",
+        "Rules":[{
+            "Name":"Groups only",
+            "Protocol":"all",
+            "Action":"accept",
+            "Bidirectional":false,
+            "Sources":["F"],
+            "sources_users":[],
+            "Destinations":["G"],
+            "destinations_users":[]
+        }]
+    }`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	res := recorder.Result()
+	defer res.Body.Close()
+	content, err := io.ReadAll(res.Body)
+	assert.NoError(t, err)
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	assert.NotContains(t, string(content), "sources_users")
+	assert.NotContains(t, string(content), "destinations_users")
+}
+
+func TestPoliciesWritePolicy_PeerResourceWithGroupsAllowed(t *testing.T) {
+	p := initPoliciesTestData()
+	body := `{
+        "Name":"Peer resource union",
+        "Rules":[{
+            "Name":"Union rule",
+            "Protocol":"all",
+            "Action":"accept",
+            "Bidirectional":false,
+            "Sources":["F"],
+            "sourceResource":{"id":"peer-1","type":"peer"},
+            "Destinations":["G"],
+            "destinationResource":{"id":"peer-2","type":"peer"}
+        }]
+    }`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	assert.Equal(t, http.StatusOK, recorder.Code)
+	var policy api.Policy
+	assert.NoError(t, json.NewDecoder(recorder.Body).Decode(&policy))
+	if assert.Len(t, policy.Rules, 1) {
+		assert.Equal(t, &api.Resource{Id: "peer-1", Type: api.ResourceTypePeer}, policy.Rules[0].SourceResource)
+		assert.Equal(t, &api.Resource{Id: "peer-2", Type: api.ResourceTypePeer}, policy.Rules[0].DestinationResource)
+		assert.Equal(t, &[]api.GroupMinimum{{Id: "F"}}, policy.Rules[0].Sources)
+	}
+}
+
+func TestPoliciesWritePolicy_NonPeerResourceCombinationRejected(t *testing.T) {
+	tests := []struct {
+		name string
+		rule string
+	}{
+		{
+			name: "source resource with groups",
+			rule: `{"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],"sourceResource":{"id":"res-1","type":"host"},"Destinations":["G"]}`,
+		},
+		{
+			name: "source resource with users",
+			rule: `{"Name":"r","Protocol":"all","Action":"accept","sources_users":["user-1"],"sourceResource":{"id":"res-1","type":"host"},"Destinations":["G"]}`,
+		},
+		{
+			name: "destination resource with groups",
+			rule: `{"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],"destinations":["G"],"destinationResource":{"id":"res-1","type":"domain"}}`,
+		},
+		{
+			name: "destination resource with users",
+			rule: `{"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],"destinations_users":["user-1"],"destinationResource":{"id":"res-1","type":"subnet"}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := initPoliciesTestData()
+			body := `{"Name":"Invalid resource union","Rules":[` + tt.rule + `]}`
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+				UserId:    "test_user",
+				Domain:    "hotmail.com",
+				AccountId: "test_id",
+			})
+
+			router := mux.NewRouter()
+			router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+			router.ServeHTTP(recorder, req)
+
+			assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code)
+		})
+	}
+}
+
+func TestPoliciesWritePolicy_SSHAuthorizedGroupsWithSourceUsersRejected(t *testing.T) {
+	p := initPoliciesTestData()
+	body := `{
+        "Name":"SSH users with groups map",
+        "Rules":[{
+            "Name":"SSH rule",
+            "Protocol":"netbird-ssh",
+            "Action":"accept",
+            "Bidirectional":false,
+            "sources_users":["user-1"],
+            "Destinations":["G"],
+            "authorized_groups":{"G":["root"]}
+        }]
+    }`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code)
 }

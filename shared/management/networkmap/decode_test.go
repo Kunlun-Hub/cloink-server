@@ -110,3 +110,17 @@ func TestActionFromProto_UnknownDenies(t *testing.T) {
 	assert.Equal(t, types.PolicyTrafficActionDrop, actionFromProto(proto.RuleAction_DROP))
 	assert.Equal(t, types.PolicyTrafficActionDrop, actionFromProto(proto.RuleAction(99)))
 }
+
+func TestDecodePeerCompact_UserID(t *testing.T) {
+	pc := &proto.PeerCompact{UserId: "user-1", AddedWithSsoLogin: true}
+	peer := decodePeerCompact(pc, "peer-1")
+	assert.Equal(t, "user-1", peer.UserID, "a real owner ID on the wire must win")
+
+	legacy := &proto.PeerCompact{AddedWithSsoLogin: true}
+	peer = decodePeerCompact(legacy, "peer-2")
+	assert.Equal(t, "<env-sso>", peer.UserID, "older servers fall back to the synthetic SSO sentinel")
+
+	ownerless := &proto.PeerCompact{UserId: "user-1", AddedWithSsoLogin: false}
+	peer = decodePeerCompact(ownerless, "peer-3")
+	assert.Equal(t, "user-1", peer.UserID, "the owner must decode even without the legacy flag")
+}

@@ -262,6 +262,9 @@ type Policy struct {
 	Bidirectional       sql.NullBool   `nmap:"skip"`
 	Sources             []byte         `nmap:"skip,json"`
 	Destinations        []byte         `nmap:"skip,json"`
+	// CLOINK: user-acl — persisted user-scoped rule sides.
+	SourcesUsers        []byte         `nmap:"skip,json"`
+	DestinationsUsers   []byte         `nmap:"skip,json"`
 	SourceResource      []byte         `nmap:"skip,json"`
 	DestinationResource []byte         `nmap:"skip,json"`
 	Ports               []byte         `nmap:"skip,json"`
@@ -557,6 +560,9 @@ func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx
 	}{
 		{p.Sources, func() any { return &pr().Sources }},
 		{p.Destinations, func() any { return &pr().Destinations }},
+		// CLOINK: user-acl — decode the user-scoped sides.
+		{p.SourcesUsers, func() any { return &pr().SourcesUsers }},
+		{p.DestinationsUsers, func() any { return &pr().DestinationsUsers }},
 		{p.SourceResource, func() any { return &pr().SourceResource }},
 		{p.DestinationResource, func() any { return &pr().DestinationResource }},
 		{p.Ports, func() any { return &pr().Ports }},

@@ -244,10 +244,12 @@
             "33-group-one-resource-id",
             "33-group-two-resources-id"
           ],
+          "SourcesUsers": null,
           "Destinations": [
             "33-group-one-resource-id",
             "33-group-two-resources-id"
           ],
+          "DestinationsUsers": null,
           "SourceResource": {
             "ID": "host-id-1",
             "Type": "host"

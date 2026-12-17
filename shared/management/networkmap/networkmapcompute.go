@@ -1,6 +1,8 @@
 package networkmap
 
 import (
+	"sort"
+
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 	"github.com/netbirdio/netbird/shared/management/types"
 )
@@ -174,15 +176,33 @@ func (nmd *NetworkMapData) GetPeerNetworkMapComponents(peerID string, peersCusto
 					sourceFailures = append(sourceFailures, sources.failed)
 				}
 			} else {
+				rule0 := policy.Rules[0]
 				peerInSources := false
-				if policy.Rules[0].SourceResource.Type == string(types.ResourceTypePeer) && policy.Rules[0].SourceResource.ID != "" {
-					peerInSources = policy.Rules[0].SourceResource.ID == peerID
+				if isPeerResource(rule0.SourceResource) {
+					// CLOINK: user-acl — a peer resource unions with its rule's
+					// groups and users; multi-rule parity stays on Rules[0].
+					peerInSources = rule0.SourceResource.ID == peerID
+					if !peerInSources {
+						for _, groupID := range rule0.Sources {
+							if _, ok := peerGroups[groupID]; ok {
+								peerInSources = true
+								break
+							}
+						}
+					}
+					if !peerInSources && nmdata.PeerMatchesAnyUser(peer, rule0.SourcesUsers) {
+						peerInSources = true
+					}
 				} else {
 					for _, groupID := range policy.SourceGroups() {
 						if _, ok := peerGroups[groupID]; ok {
 							peerInSources = true
 							break
 						}
+					}
+					// CLOINK: user-acl — a peer owned by a source user is in the side.
+					if !peerInSources && nmdata.PeerMatchesAnyUser(peer, policy.SourceUsers()) {
+						peerInSources = true
 					}
 				}
 				if !peerInSources {
@@ -372,8 +392,9 @@ func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 			}
 
 			sources, destinations := nmd.ruleAdmissions(policy, i)
-			peerInSources := nmd.sideAdmitsPeer(rule.Sources, rule.SourceResource, policy.SourcePostureChecks, peerID, peerGroupSet)
-			peerInDestinations := nmd.sideAdmitsPeer(rule.Destinations, rule.DestinationResource, nil, peerID, peerGroupSet)
+			// CLOINK: user-acl — each side unions groups, users and the resource.
+			peerInSources := nmd.sideAdmitsPeer(rule.Sources, rule.SourcesUsers, rule.SourceResource, policy.SourcePostureChecks, peerID, peerGroupSet)
+			peerInDestinations := nmd.sideAdmitsPeer(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, nil, peerID, peerGroupSet)
 
 			if peerInSources {
 				policyRelevant = true
@@ -409,13 +430,23 @@ func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 	return relevantPeerIDs, relevantGroupIDs, relevantPolicies, relevantRoutes, authReqs
 }
 
-// getPeersFromGroups returns the admitted members of a rule side given by groups.
-// The All group, or a single group, alone decides the side. Posture failures are
-// recorded in postureFailedPeers.
-func (nmd *NetworkMapData) getPeersFromGroups(groups []string, sourcePostureChecksIDs []string,
+// getPeersFromGroups returns the admitted members of a rule side given by groups
+// and users. The All group, or a single group, alone decides the group side.
+// Posture failures are recorded in postureFailedPeers.
+// CLOINK: user-acl — peers owned by the listed users are unioned into the side.
+func (nmd *NetworkMapData) getPeersFromGroups(groups, users []string, sourcePostureChecksIDs []string,
 	postureFailedPeers *map[string]map[string]struct{}) []string {
-	filteredPeerIDs := make([]string, 0, len(groups))
-	seenPeerIds := make(map[string]struct{}, len(groups))
+	filteredPeerIDs := make([]string, 0, len(groups)+len(users))
+	seenPeerIds := make(map[string]struct{}, len(groups)+len(users))
+	add := func(pid string) {
+		if _, seen := seenPeerIds[pid]; seen {
+			return
+		}
+		seenPeerIds[pid] = struct{}{}
+		if nmd.admitPolicyPeer(pid, sourcePostureChecksIDs, postureFailedPeers) {
+			filteredPeerIDs = append(filteredPeerIDs, pid)
+		}
+	}
 
 	for _, gid := range groups {
 		group := nmd.Groups[gid]
@@ -424,37 +455,103 @@ func (nmd *NetworkMapData) getPeersFromGroups(groups []string, sourcePostureChec
 		}
 
 		if group.IsGroupAll() || len(groups) == 1 {
-			filteredPeerIDs = make([]string, 0, len(group.Peers))
+			filteredPeerIDs = filteredPeerIDs[:0]
+			seenPeerIds = make(map[string]struct{}, len(group.Peers))
 			for _, pid := range group.Peers {
-				if nmd.admitPolicyPeer(pid, sourcePostureChecksIDs, postureFailedPeers) {
-					filteredPeerIDs = append(filteredPeerIDs, pid)
-				}
+				add(pid)
 			}
-			return filteredPeerIDs
+			break
 		}
 
 		for _, pid := range group.Peers {
-			if _, seen := seenPeerIds[pid]; seen {
-				continue
-			}
-			seenPeerIds[pid] = struct{}{}
-			if nmd.admitPolicyPeer(pid, sourcePostureChecksIDs, postureFailedPeers) {
-				filteredPeerIDs = append(filteredPeerIDs, pid)
-			}
+			add(pid)
 		}
 	}
 
+	filteredPeerIDs = nmd.appendUserPeers(filteredPeerIDs, users, sourcePostureChecksIDs, postureFailedPeers)
 	return filteredPeerIDs
 }
 
-// getPeerFromResource resolves a rule side that names a peer directly, admitting it
-// like a member of a group holding only that peer.
-func (nmd *NetworkMapData) getPeerFromResource(resource nmdata.Resource, sourcePostureChecksIDs []string,
-	postureFailedPeers *map[string]map[string]struct{}) []string {
-	if !nmd.admitPolicyPeer(resource.ID, sourcePostureChecksIDs, postureFailedPeers) {
-		return nil
+// appendUserPeers appends the admitted peers owned by userIDs that are not already
+// present. A peer with an empty UserID never matches. CLOINK: user-acl.
+func (nmd *NetworkMapData) appendUserPeers(peerIDs []string, userIDs []string,
+	sourcePostureChecksIDs []string, postureFailedPeers *map[string]map[string]struct{}) []string {
+	userSet := make(map[string]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		if userID != "" {
+			userSet[userID] = struct{}{}
+		}
 	}
-	return []string{resource.ID}
+	if len(userSet) == 0 {
+		return peerIDs
+	}
+
+	seen := make(map[string]struct{}, len(peerIDs))
+	for _, pid := range peerIDs {
+		seen[pid] = struct{}{}
+	}
+	matching := make([]string, 0)
+	for pid, peer := range nmd.Peers {
+		if peerOwnedByAnyUser(peer, userSet) {
+			matching = append(matching, pid)
+		}
+	}
+	sort.Strings(matching)
+	for _, pid := range matching {
+		if _, ok := seen[pid]; ok {
+			continue
+		}
+		seen[pid] = struct{}{}
+		if nmd.admitPolicyPeer(pid, sourcePostureChecksIDs, postureFailedPeers) {
+			peerIDs = append(peerIDs, pid)
+		}
+	}
+	return peerIDs
+}
+
+// appendPeerResource appends a peer-typed resource peer if it is admitted and not
+// already in peerIDs. CLOINK: user-acl.
+func (nmd *NetworkMapData) appendPeerResource(peerIDs []string, resource nmdata.Resource,
+	sourcePostureChecksIDs []string, postureFailedPeers *map[string]map[string]struct{}) []string {
+	if !isPeerResource(resource) {
+		return peerIDs
+	}
+	for _, pid := range peerIDs {
+		if pid == resource.ID {
+			return peerIDs
+		}
+	}
+	if nmd.admitPolicyPeer(resource.ID, sourcePostureChecksIDs, postureFailedPeers) {
+		return append(peerIDs, resource.ID)
+	}
+	return peerIDs
+}
+
+// addUserPeerIDs adds every peer owned by userIDs to dst without admission checks.
+// CLOINK: user-acl.
+func (nmd *NetworkMapData) addUserPeerIDs(dst map[string]struct{}, userIDs []string) {
+	userSet := make(map[string]struct{}, len(userIDs))
+	for _, userID := range userIDs {
+		if userID != "" {
+			userSet[userID] = struct{}{}
+		}
+	}
+	if len(userSet) == 0 {
+		return
+	}
+	for pid, peer := range nmd.Peers {
+		if peerOwnedByAnyUser(peer, userSet) {
+			dst[pid] = struct{}{}
+		}
+	}
+}
+
+func peerOwnedByAnyUser(peer *nmdata.Peer, userSet map[string]struct{}) bool {
+	if peer == nil || peer.UserID == "" {
+		return false
+	}
+	_, ok := userSet[peer.UserID]
+	return ok
 }
 
 // admitPolicyPeer is admitsPeer that records a failed posture check in postureFailedPeers.
