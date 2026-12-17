@@ -113,7 +113,7 @@ func TestCollectPolicySources(t *testing.T) {
 
 	groupSet := map[string]struct{}{}
 	peerSet := map[string]struct{}{}
-	collectPolicySources(policy, groupSet, peerSet)
+	collectPolicySources(policy, groupSet, peerSet, nil)
 
 	assert.Contains(t, groupSet, "g1")
 	assert.NotContains(t, groupSet, "g2", "destination groups must not be collected as sources")
@@ -169,4 +169,33 @@ func TestExpand_ChangedUserIDs_FoldsAuthorizedUserRuleDestinations(t *testing.T)
 	affected := snap.Expand(context.Background(), "acc", Change{ChangedUserIDs: []string{"user-1"}})
 
 	assert.ElementsMatch(t, []string{"peer-accept"}, affected)
+}
+
+func TestExpand_ChangedUserIDs_FoldsUserScopedRuleSides(t *testing.T) {
+	snap := &Snapshot{
+		policies: []*types.Policy{{
+			Enabled: true,
+			Rules: []*types.PolicyRule{{
+				Enabled:           true,
+				Sources:           []string{"src"},
+				DestinationsUsers: []string{"user-2"},
+			}},
+		}},
+		groupPeers: map[string]map[string]struct{}{
+			"src": {"peer-src": {}},
+		},
+		userPeers: map[string]map[string]struct{}{
+			"user-2": {"peer-dst": {}},
+		},
+		peerUser: map[string]string{
+			"peer-dst": "user-2",
+		},
+	}
+
+	affected := snap.Expand(context.Background(), "acc", Change{ChangedUserIDs: []string{"user-2"}})
+	assert.ElementsMatch(t, []string{"peer-src", "peer-dst"}, affected,
+		"a destination user change must fold its own peers and the source side")
+
+	affected = snap.Expand(context.Background(), "acc", Change{ChangedUserIDs: []string{"user-unrelated"}})
+	assert.Empty(t, affected, "an unrelated user change affects nobody")
 }

@@ -149,21 +149,25 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 
 		hasSources := rule.Sources != nil
 		hasSourceResource := rule.SourceResource != nil
+		hasSourcesUsers := rule.SourcesUsers != nil && len(*rule.SourcesUsers) > 0
 
 		hasDestinations := rule.Destinations != nil
 		hasDestinationResource := rule.DestinationResource != nil
+		hasDestinationsUsers := rule.DestinationsUsers != nil && len(*rule.DestinationsUsers) > 0
 
-		if hasSources && hasSourceResource {
-			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or  source resources, not both"), w)
+		// CLOINK: user-acl — groups, users and a peer resource coexist on one
+		// side; a non-peer resource still cannot be combined with either.
+		if hasSourceResource && !isPeerRuleResource(rule.SourceResource) && (hasSources || hasSourcesUsers) {
+			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "sources and source users cannot be combined with a non-peer source resource"), w)
 			return
 		}
 
-		if hasDestinations && hasDestinationResource {
-			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either destinations or  destination resources, not both"), w)
+		if hasDestinationResource && !isPeerRuleResource(rule.DestinationResource) && (hasDestinations || hasDestinationsUsers) {
+			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource"), w)
 			return
 		}
 
-		if !(hasSources || hasSourceResource) || !(hasDestinations || hasDestinationResource) {
+		if !(hasSources || hasSourceResource || hasSourcesUsers) || !(hasDestinations || hasDestinationResource || hasDestinationsUsers) {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or source resources and destinations or destination resources"), w)
 			return
 		}
@@ -179,6 +183,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			pr.Sources = *rule.Sources
 		}
 
+		if rule.SourcesUsers != nil {
+			// CLOINK: user-acl — map source user IDs onto the rule.
+			pr.SourcesUsers = append([]string(nil), (*rule.SourcesUsers)...)
+		}
+
 		if hasSourceResource {
 			// TODO: validate the resource id and type
 			sourceResource := &types.Resource{}
@@ -188,6 +197,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 
 		if hasDestinations {
 			pr.Destinations = *rule.Destinations
+		}
+
+		if rule.DestinationsUsers != nil {
+			// CLOINK: user-acl — map destination user IDs onto the rule.
+			pr.DestinationsUsers = append([]string(nil), (*rule.DestinationsUsers)...)
 		}
 
 		if hasDestinationResource {
@@ -257,6 +271,13 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 		}
 
 		if pr.Protocol == types.PolicyRuleProtocolNetbirdSSH && rule.AuthorizedGroups != nil && len(*rule.AuthorizedGroups) != 0 {
+			// CLOINK: user-acl — AuthorizedGroups is keyed per source group and
+			// cannot express local-user permissions for user-sourced peers, so
+			// refuse the ambiguous combination instead of silently dropping it.
+			if len(pr.SourcesUsers) != 0 {
+				util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "authorized groups cannot be used with source users for netbird-ssh protocol"), w)
+				return
+			}
 			for _, sourceGroupID := range pr.Sources {
 				_, ok := (*rule.AuthorizedGroups)[sourceGroupID]
 				if !ok {
@@ -364,6 +385,13 @@ func (h *handler) getPolicy(w http.ResponseWriter, r *http.Request) {
 	util.WriteJSONObject(r.Context(), w, resp)
 }
 
+// isPeerRuleResource reports whether an API resource targets a peer, the only
+// resource type that resolves to a peer side and may be combined with rule
+// sides. CLOINK: user-acl.
+func isPeerRuleResource(resource *api.Resource) bool {
+	return resource != nil && resource.Type == api.ResourceTypePeer
+}
+
 func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 	groupsMap := make(map[string]*types.Group)
 	for _, group := range groups {
@@ -401,6 +429,16 @@ func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 		if len(r.Ports) != 0 {
 			portsCopy := r.Ports
 			rule.Ports = &portsCopy
+		}
+
+		// CLOINK: user-acl — expose source/destination user IDs when non-empty.
+		if len(r.SourcesUsers) != 0 {
+			sourcesUsersCopy := append([]string(nil), r.SourcesUsers...)
+			rule.SourcesUsers = &sourcesUsersCopy
+		}
+		if len(r.DestinationsUsers) != 0 {
+			destinationsUsersCopy := append([]string(nil), r.DestinationsUsers...)
+			rule.DestinationsUsers = &destinationsUsersCopy
 		}
 
 		if len(r.PortRanges) != 0 {

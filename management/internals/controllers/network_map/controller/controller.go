@@ -415,6 +415,10 @@ func isPeerInPolicySourcesFromData(nmData *networkmap.NetworkMapData, peerID str
 		if rule.SourceResource.Type == string(types.ResourceTypePeer) && rule.SourceResource.ID == peerID {
 			return true
 		}
+		// CLOINK: user-acl — a peer owned by a source user is in the source side.
+		if nmdata.PeerMatchesAnyUser(nmData.Peers[peerID], rule.SourcesUsers) {
+			return true
+		}
 		for _, groupID := range rule.Sources {
 			if group := nmData.Groups[groupID]; group != nil && slices.Contains(group.Peers, peerID) {
 				return true

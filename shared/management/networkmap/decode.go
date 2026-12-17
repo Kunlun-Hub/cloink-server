@@ -354,12 +354,14 @@ func decodePeerCompact(pc *proto.PeerCompact, peerID string) *nmdata.Peer {
 			},
 		},
 	}
-	if pc.AddedWithSsoLogin {
+	if pc.UserId != "" {
+		// CLOINK: user-acl — carry the real owner so user-scoped rules resolve.
+		peer.UserID = pc.UserId
+	} else if pc.AddedWithSsoLogin {
 		// Set a non-empty UserID so (*Peer).AddedWithSSOLogin() returns true.
-		// The original UserID isn't on the wire; the value is intentionally
-		// visibly synthetic so any future consumer that mistakes UserID for a
-		// real account user xid won't silently match (or worse, write the
-		// sentinel into a downstream record).
+		// Older management servers do not ship user_id; the sentinel is
+		// deliberately synthetic so it cannot match an account user or be
+		// persisted downstream.
 		peer.UserID = "<env-sso>"
 	}
 	if pc.LastLoginUnixNano != 0 {
@@ -401,7 +403,9 @@ func decodePolicyCompact(pc *proto.PolicyCompact, policyID string, peerIDByIndex
 		Ports:               uint32SliceToStrings(pc.Ports),
 		PortRanges:          portRangesFromProto(pc.PortRanges),
 		Sources:             pc.SourceGroupIds,
+		SourcesUsers:        pc.SourceUserIds, // CLOINK: user-acl
 		Destinations:        pc.DestinationGroupIds,
+		DestinationsUsers:   pc.DestinationUserIds, // CLOINK: user-acl
 		AuthorizedUser:      pc.AuthorizedUser,
 		AuthorizedGroups:    authorizedGroupsFromProto(pc.AuthorizedGroups),
 		SessionPubKey:       pc.SessionPubKey,

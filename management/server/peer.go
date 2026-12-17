@@ -1637,7 +1637,7 @@ func getPeerLoginInfo(ctx context.Context, transaction store.Store, accountID st
 		return nil, nil, false, err
 	}
 
-	postureChecks, err := getPeerPostureChecks(ctx, transaction, accountID, peer.ID, peerGroupIDs, policies)
+	postureChecks, err := getPeerPostureChecks(ctx, transaction, accountID, peer.ID, peer.UserID, peerGroupIDs, policies)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -1655,11 +1655,12 @@ func isPeerSSHEnabled(ctx context.Context, peer *nbpeer.Peer, policies []*types.
 	for _, peerID := range peerGroupIDs {
 		groupIDsMap[peerID] = struct{}{}
 	}
-	return types.PeerSSHEnabledFromPolicies(policies, peer.ID, groupIDsMap, peer.SSHEnabled), nil
+	return types.PeerSSHEnabledFromPolicies(policies, peer.ID, peer.UserID, groupIDsMap, peer.SSHEnabled), nil
 }
 
 // getPeerPostureChecks returns the posture checks for the peer.
-func getPeerPostureChecks(ctx context.Context, transaction store.Store, accountID, peerID string, peerGroupIDs []string, policies []*types.Policy) ([]*nmdata.PostureChecks, error) {
+// CLOINK: user-acl — peerUserID lets source user lists match.
+func getPeerPostureChecks(ctx context.Context, transaction store.Store, accountID, peerID, peerUserID string, peerGroupIDs []string, policies []*types.Policy) ([]*nmdata.PostureChecks, error) {
 	if len(policies) == 0 {
 		return nil, nil
 	}
@@ -1671,7 +1672,7 @@ func getPeerPostureChecks(ctx context.Context, transaction store.Store, accountI
 			continue
 		}
 
-		postureChecksIDs := processPeerPostureChecks(policy, peerID, peerGroupIDs)
+		postureChecksIDs := processPeerPostureChecks(policy, peerID, peerUserID, peerGroupIDs)
 		peerPostureChecksIDs = append(peerPostureChecksIDs, postureChecksIDs...)
 	}
 
@@ -1683,8 +1684,8 @@ func getPeerPostureChecks(ctx context.Context, transaction store.Store, accountI
 	return types.TwinPostureChecksList(maps.Values(peerPostureChecks)), nil
 }
 
-// processPeerPostureChecks returns the policy's posture checks when the peer is a source of the policy, directly or through a source group.
-func processPeerPostureChecks(policy *types.Policy, peerID string, peerGroupIDs []string) []string {
+// processPeerPostureChecks returns the policy's posture checks when the peer is a source of the policy, directly, through a source group, or by user ownership.
+func processPeerPostureChecks(policy *types.Policy, peerID, peerUserID string, peerGroupIDs []string) []string {
 	for _, rule := range policy.Rules {
 		if !rule.Enabled {
 			continue
@@ -1697,6 +1698,15 @@ func processPeerPostureChecks(policy *types.Policy, peerID string, peerGroupIDs 
 		for _, sourceGroup := range rule.Sources {
 			if slices.Contains(peerGroupIDs, sourceGroup) {
 				return policy.SourcePostureChecks
+			}
+		}
+
+		// CLOINK: user-acl — source users attach the posture checks to their peers.
+		if peerUserID != "" {
+			for _, sourceUser := range rule.SourcesUsers {
+				if sourceUser != "" && sourceUser == peerUserID {
+					return policy.SourcePostureChecks
+				}
 			}
 		}
 	}

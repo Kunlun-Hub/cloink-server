@@ -4928,6 +4928,9 @@ type PolicyRule struct {
 	// Destinations Policy rule destination group IDs
 	Destinations *[]GroupMinimum `json:"destinations,omitempty"`
 
+	// DestinationsUsers Policy rule destination user IDs. Users are resolved to the peers they own each time the network map is built.
+	DestinationsUsers *[]string `json:"destinations_users,omitempty"`
+
 	// Enabled Policy rule status
 	Enabled bool `json:"enabled"`
 
@@ -4949,6 +4952,9 @@ type PolicyRule struct {
 
 	// Sources Policy rule source group IDs
 	Sources *[]GroupMinimum `json:"sources,omitempty"`
+
+	// SourcesUsers Policy rule source user IDs. Users are resolved to the peers they own each time the network map is built.
+	SourcesUsers *[]string `json:"sources_users,omitempty"`
 }
 
 // PolicyRuleAction Policy rule accept or drops packets
@@ -5011,6 +5017,9 @@ type PolicyRuleUpdate struct {
 	// Destinations Policy rule destination group IDs
 	Destinations *[]string `json:"destinations,omitempty"`
 
+	// DestinationsUsers Policy rule destination user IDs. Users are resolved to the peers they own each time the network map is built.
+	DestinationsUsers *[]string `json:"destinations_users,omitempty"`
+
 	// Enabled Policy rule status
 	Enabled bool `json:"enabled"`
 
@@ -5032,6 +5041,9 @@ type PolicyRuleUpdate struct {
 
 	// Sources Policy rule source group IDs
 	Sources *[]string `json:"sources,omitempty"`
+
+	// SourcesUsers Policy rule source user IDs. Users are resolved to the peers they own each time the network map is built.
+	SourcesUsers *[]string `json:"sources_users,omitempty"`
 }
 
 // PolicyRuleUpdateAction Policy rule accept or drops packets

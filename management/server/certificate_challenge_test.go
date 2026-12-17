@@ -300,9 +300,16 @@ func TestCertificateChallengeTargets_MatchesThePerPeerRule(t *testing.T) {
 			ID: "as-destination", Enabled: true, SourcePostureChecks: []string{certCheck},
 			Rules: []*types.PolicyRule{{Enabled: true, Sources: []string{"g-empty"}, Destinations: []string{"g-servers"}}},
 		},
+		{
+			// A peer named through its owner instead of a group.
+			ID: "by-user", Enabled: true, SourcePostureChecks: []string{certCheck},
+			Rules: []*types.PolicyRule{{Enabled: true, SourcesUsers: []string{"user-only"}}},
+		},
 	}
 
-	got := certificateChallengeTargets(policies, groupPeers, certCheckIDs)
+	peerUserIDs := map[string]string{"p1": "u1", "p2": "u1", "p3": "u2", "p4": "u2", "p5": "user-only"}
+
+	got := certificateChallengeTargets(policies, groupPeers, peerUserIDs, certCheckIDs)
 
 	// The same question, asked one peer at a time the way the gRPC layer asks it.
 	var want []string
@@ -311,7 +318,7 @@ func TestCertificateChallengeTargets_MatchesThePerPeerRule(t *testing.T) {
 			if !policy.Enabled {
 				continue
 			}
-			ids := processPeerPostureChecks(policy, peerID, groupIDs)
+			ids := processPeerPostureChecks(policy, peerID, peerUserIDs[peerID], groupIDs)
 			if slices.ContainsFunc(ids, func(id string) bool { _, ok := certCheckIDs[id]; return ok }) {
 				want = append(want, peerID)
 				break
@@ -322,7 +329,7 @@ func TestCertificateChallengeTargets_MatchesThePerPeerRule(t *testing.T) {
 	slices.Sort(got)
 	slices.Sort(want)
 	assert.Equal(t, want, got, "the peers the refresher renews must be exactly the peers that are sent a challenge")
-	assert.Equal(t, []string{"p1", "p2", "p4"}, got, "p3 is only reachable through disabled rules, p5 is in no source group")
+	assert.Equal(t, []string{"p1", "p2", "p4", "p5"}, got, "p3 is only reachable through disabled rules, p5 is reached through its owner")
 }
 
 func TestCertChallengeRefresher_StopsWithItsContext(t *testing.T) {

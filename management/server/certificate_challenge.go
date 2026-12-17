@@ -282,13 +282,48 @@ func (am *DefaultAccountManager) certificateChallengeTargets(ctx context.Context
 	for _, g := range groups {
 		groupPeers[g.ID] = g.Peers
 	}
+	// CLOINK: user-acl — source users expand to their owned peers.
+	var peerUserIDs map[string]string
+	if policiesUseSourceUsers(policies) {
+		peers, err := am.Store.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "", "")
+		if err != nil {
+			return nil, err
+		}
+		peerUserIDs = make(map[string]string, len(peers))
+		for _, p := range peers {
+			peerUserIDs[p.ID] = p.UserID
+		}
+	}
 
-	return certificateChallengeTargets(policies, groupPeers, certCheckIDs), nil
+	return certificateChallengeTargets(policies, groupPeers, peerUserIDs, certCheckIDs), nil
+}
+
+// policiesUseSourceUsers reports whether any rule names source users.
+// CLOINK: user-acl.
+func policiesUseSourceUsers(policies []*types.Policy) bool {
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule != nil && len(rule.SourcesUsers) > 0 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // certificateChallengeTargets collects the source peers of every enabled policy whose
 // posture checks include a certificate check.
-func certificateChallengeTargets(policies []*types.Policy, groupPeers map[string][]string, certCheckIDs map[string]struct{}) []string {
+func certificateChallengeTargets(policies []*types.Policy, groupPeers map[string][]string, peerUserIDs map[string]string, certCheckIDs map[string]struct{}) []string {
+	// CLOINK: user-acl — index owners once so source users expand to their peers.
+	peersByUser := make(map[string][]string)
+	for peerID, userID := range peerUserIDs {
+		if userID != "" {
+			peersByUser[userID] = append(peersByUser[userID], peerID)
+		}
+	}
 	targets := map[string]struct{}{}
 	for _, policy := range policies {
 		if !policy.Enabled || !slices.ContainsFunc(policy.SourcePostureChecks, func(id string) bool {
@@ -306,6 +341,14 @@ func certificateChallengeTargets(policies []*types.Policy, groupPeers map[string
 			}
 			for _, groupID := range rule.Sources {
 				for _, peerID := range groupPeers[groupID] {
+					targets[peerID] = struct{}{}
+				}
+			}
+			for _, userID := range rule.SourcesUsers {
+				if userID == "" {
+					continue
+				}
+				for _, peerID := range peersByUser[userID] {
 					targets[peerID] = struct{}{}
 				}
 			}
