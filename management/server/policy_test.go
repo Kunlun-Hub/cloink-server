@@ -18,6 +18,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/posture"
 	"github.com/netbirdio/netbird/management/server/store"
 	"github.com/netbirdio/netbird/management/server/types"
+	"github.com/netbirdio/netbird/shared/management/status"
 )
 
 func TestAccount_getPeersByPolicy(t *testing.T) {
@@ -1458,4 +1459,66 @@ func TestPolicyAccountPeersUpdate(t *testing.T) {
 		})
 
 	})
+}
+
+func TestSavePolicy_UserListsValidatedAgainstAccount(t *testing.T) {
+	ctx := context.Background()
+	manager, _, err := createManager(t)
+	require.NoError(t, err)
+
+	account, err := createAccount(manager, "user_acl_account", "owner", "")
+	require.NoError(t, err)
+	otherAccount, err := createAccount(manager, "other_user_acl_account", "other-owner", "")
+	require.NoError(t, err)
+
+	users, err := manager.Store.GetAccountUsers(ctx, store.LockingStrengthNone, account.Id)
+	require.NoError(t, err)
+	require.NotEmpty(t, users)
+	validUser := users[0].Id
+
+	otherUsers, err := manager.Store.GetAccountUsers(ctx, store.LockingStrengthNone, otherAccount.Id)
+	require.NoError(t, err)
+	require.NotEmpty(t, otherUsers)
+	otherAccountUser := otherUsers[0].Id
+
+	policyFor := func(sourcesUsers, destinationsUsers []string) *types.Policy {
+		return &types.Policy{
+			Name:    "User ACL",
+			Enabled: true,
+			Rules: []*types.PolicyRule{{
+				Name:              "User rule",
+				Enabled:           true,
+				Action:            types.PolicyTrafficActionAccept,
+				Protocol:          types.PolicyRuleProtocolALL,
+				Bidirectional:     false,
+				SourcesUsers:      sourcesUsers,
+				DestinationsUsers: destinationsUsers,
+			}},
+		}
+	}
+
+	_, err = manager.SavePolicy(ctx, account.Id, validUser, policyFor([]string{validUser}, []string{validUser}), true)
+	require.NoError(t, err, "an account user should be accepted on both sides")
+
+	tests := []struct {
+		name              string
+		sourcesUsers      []string
+		destinationsUsers []string
+		wantMessage       string
+	}{
+		{"unknown source", []string{"unknown-user"}, nil, "invalid source user ID"},
+		{"unknown destination", nil, []string{"unknown-user"}, "invalid destination user ID"},
+		{"cross-account source", []string{otherAccountUser}, nil, "invalid source user ID"},
+		{"cross-account destination", nil, []string{otherAccountUser}, "invalid destination user ID"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := manager.SavePolicy(ctx, account.Id, validUser, policyFor(tt.sourcesUsers, tt.destinationsUsers), true)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantMessage)
+			errStatus, ok := status.FromError(err)
+			require.True(t, ok)
+			assert.Equal(t, status.BadRequest, errStatus.Type(), "invalid user IDs must surface as HTTP 400")
+		})
+	}
 }

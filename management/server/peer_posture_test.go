@@ -192,12 +192,17 @@ func TestProcessPeerPostureChecks(t *testing.T) {
 			{Enabled: true, Sources: []string{"g-src"}, Destinations: []string{"g-dst"}},
 			{Enabled: true, SourceResource: types.Resource{ID: "peer-direct", Type: types.ResourceTypePeer}, Destinations: []string{"g-dst"}},
 			{Enabled: true, SourceResource: types.Resource{ID: "peer-as-host", Type: types.ResourceTypeHost}, Destinations: []string{"g-dst"}},
+			{Enabled: true, SourcesUsers: []string{"user-src"}, Destinations: []string{"g-dst"}},
+			{Enabled: true, SourcesUsers: []string{""}, Destinations: []string{"g-dst"}},
 		},
 	}
 
-	assert.Equal(t, []string{"pc1"}, processPeerPostureChecks(policy, "peer-in-group", []string{"g-src"}), "source group member")
-	assert.Equal(t, []string{"pc1"}, processPeerPostureChecks(policy, "peer-direct", nil), "direct source peer")
-	assert.Empty(t, processPeerPostureChecks(policy, "peer-elsewhere", []string{"g-dst"}), "destination-only peer")
-	assert.Empty(t, processPeerPostureChecks(policy, "peer-disabled", []string{"g-disabled"}), "disabled rule")
-	assert.Empty(t, processPeerPostureChecks(policy, "peer-as-host", nil), "source resource of a non-peer type")
+	assert.Equal(t, []string{"pc1"}, processPeerPostureChecks(policy, "peer-in-group", "", []string{"g-src"}), "source group member")
+	assert.Equal(t, []string{"pc1"}, processPeerPostureChecks(policy, "peer-direct", "", nil), "direct source peer")
+	assert.Empty(t, processPeerPostureChecks(policy, "peer-elsewhere", "", []string{"g-dst"}), "destination-only peer")
+	assert.Empty(t, processPeerPostureChecks(policy, "peer-disabled", "", []string{"g-disabled"}), "disabled rule")
+	assert.Empty(t, processPeerPostureChecks(policy, "peer-as-host", "", nil), "source resource of a non-peer type")
+	assert.Equal(t, []string{"pc1"}, processPeerPostureChecks(policy, "peer-via-user", "user-src", nil), "source user peer")
+	assert.Empty(t, processPeerPostureChecks(policy, "peer-via-user", "other-user", nil), "peer of another user")
+	assert.Empty(t, processPeerPostureChecks(policy, "peer-no-user", "", nil), "ownerless peer must not match an empty user ID")
 }

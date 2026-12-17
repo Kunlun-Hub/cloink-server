@@ -28,6 +28,8 @@ const (
 // GetPeerNetworkMapComponents calls it, so every caller of the twin gets the
 // same policy set no matter which builder produced it. It runs at most once
 // per twin, and is safe to call again to force the synthesis early.
+// CLOINK: user-acl — synthesized proxy policies use groups and peer resources
+// only; their user lists stay empty and need no resolution.
 func (nmd *NetworkMapData) InjectProxyPolicies() {
 	nmd.proxyPoliciesOnce.Do(nmd.injectProxyPolicies)
 }

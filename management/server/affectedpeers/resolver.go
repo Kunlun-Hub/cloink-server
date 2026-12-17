@@ -59,6 +59,9 @@ type Snapshot struct {
 	proxyByCluster map[string][]string
 	groups         map[string]*types.Group
 	groupPeers     map[string]map[string]struct{} // groupID -> member peer IDs
+	// CLOINK: user-acl — user ownership index for rules scoped by user IDs.
+	userPeers map[string]map[string]struct{} // userID -> peer IDs
+	peerUser  map[string]string              // peerID -> userID
 }
 
 // Load reads the collections a Change requires, inside the caller's tx. It mirrors
@@ -75,8 +78,53 @@ func Load(ctx context.Context, s store.Store, accountID string, c Change) (*Snap
 	if err := snap.loadGroupIndex(ctx, s, accountID); err != nil {
 		return nil, err
 	}
+	if err := snap.loadUserPeerIndex(ctx, s, accountID, c); err != nil {
+		return nil, err
+	}
 
 	return snap, nil
+}
+
+// loadUserPeerIndex builds the user -> peers ownership index when any snapshot
+// or changed policy names users. CLOINK: user-acl.
+func (snap *Snapshot) loadUserPeerIndex(ctx context.Context, s store.Store, accountID string, c Change) error {
+	if !policiesUseUsers(snap.policies) && !policiesUseUsers(c.Policies) {
+		return nil
+	}
+	peers, err := s.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "", "")
+	if err != nil {
+		return err
+	}
+	snap.userPeers = make(map[string]map[string]struct{})
+	snap.peerUser = make(map[string]string, len(peers))
+	for _, peer := range peers {
+		if peer == nil {
+			continue
+		}
+		snap.peerUser[peer.ID] = peer.UserID
+		if peer.UserID == "" {
+			continue
+		}
+		if snap.userPeers[peer.UserID] == nil {
+			snap.userPeers[peer.UserID] = make(map[string]struct{})
+		}
+		snap.userPeers[peer.UserID][peer.ID] = struct{}{}
+	}
+	return nil
+}
+
+func policiesUseUsers(policies []*types.Policy) bool {
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule != nil && (len(rule.SourcesUsers) > 0 || len(rule.DestinationsUsers) > 0) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // loadCollections reads the policy/route/nameserver/dns/router/resource/proxy
@@ -302,15 +350,23 @@ func Collect(ctx context.Context, s store.Store, accountID string, c Change) (gr
 
 func newResolver(ctx context.Context, snap *Snapshot, accountID string, c Change) *resolver {
 	r := &resolver{
-		ctx:            ctx,
-		snap:           snap,
-		accountID:      accountID,
-		change:         c,
-		linkGroups:     toSet(c.ChangedGroupIDs),
-		outputGroups:   toSet(c.ChangedGroupIDs),
-		changedPeers:   toSet(c.ChangedPeerIDs),
-		affectedGroups: make(map[string]struct{}),
-		affectedPeers:  make(map[string]struct{}),
+		ctx:              ctx,
+		snap:             snap,
+		accountID:        accountID,
+		change:           c,
+		linkGroups:       toSet(c.ChangedGroupIDs),
+		outputGroups:     toSet(c.ChangedGroupIDs),
+		changedPeers:     toSet(c.ChangedPeerIDs),
+		changedUsers:     toSet(c.ChangedUserIDs),
+		changedPeerUsers: make(map[string]struct{}),
+		affectedGroups:   make(map[string]struct{}),
+		affectedPeers:    make(map[string]struct{}),
+	}
+	// CLOINK: user-acl — map changed peers to their owning users for user-scoped rules.
+	for peerID := range r.changedPeers {
+		if userID := snap.peerUser[peerID]; userID != "" {
+			r.changedPeerUsers[userID] = struct{}{}
+		}
 	}
 	// LinkGroups match policies/routes to find the opposite side but are NOT output:
 	// they go into linkGroups only, never outputGroups, so their members never fold in.
@@ -374,7 +430,7 @@ func (r *resolver) walk() {
 		r.foldPolicySide(policy, sideDestination)
 	}
 
-	if len(r.linkGroups) > 0 || len(r.changedPeers) > 0 {
+	if len(r.linkGroups) > 0 || len(r.changedPeers) > 0 || len(r.changedUsers) > 0 {
 		r.collectFromPolicies()
 		r.collectFromRoutes()
 		r.collectFromNameServers()
@@ -435,6 +491,9 @@ type resolver struct {
 	linkGroups   map[string]struct{}
 	outputGroups map[string]struct{}
 	changedPeers map[string]struct{}
+	// CLOINK: user-acl — user IDs that changed and the owners of changed peers.
+	changedUsers     map[string]struct{}
+	changedPeerUsers map[string]struct{}
 
 	// Outputs — the answer. The only sets the walk accumulates into. affectedGroups
 	// is expanded to its member peers in expand().
@@ -544,6 +603,15 @@ func ruleSideGroups(rule *types.PolicyRule, side policySide) []string {
 	return rule.Sources
 }
 
+// ruleSideUsers returns the user IDs on the given side of a rule.
+// CLOINK: user-acl.
+func ruleSideUsers(rule *types.PolicyRule, side policySide) []string {
+	if side == sideDestination {
+		return rule.DestinationsUsers
+	}
+	return rule.SourcesUsers
+}
+
 func ruleSideResource(rule *types.PolicyRule, side policySide) types.Resource {
 	if side == sideDestination {
 		return rule.DestinationResource
@@ -568,6 +636,8 @@ func (r *resolver) foldPolicySide(policy *types.Policy, side policySide) {
 		if res.Type == types.ResourceTypePeer && res.ID != "" {
 			r.affectedPeers[res.ID] = struct{}{}
 		}
+		// CLOINK: user-acl — fold the peers owned by the side's users.
+		r.foldUserPeers(ruleSideUsers(rule, side))
 	}
 	if side == sideDestination {
 		r.foldRoutersForResources(r.policyDestinationResourceIDs(policy))
@@ -615,11 +685,14 @@ func (r *resolver) collectFromPolicies() {
 // the changed entity's own side (the whole changed group, or the changed peer alone).
 func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.PolicyRule, side policySide) {
 	nearGroups := ruleSideGroups(rule, side)
+	nearUsers := ruleSideUsers(rule, side)
 	nearResource := ruleSideResource(rule, side)
 
 	matchedByGroup := anyInSet(nearGroups, r.linkGroups)
 	matchedByPeer := isDirectPeerInSet(nearResource, r.changedPeers)
-	if !matchedByGroup && !matchedByPeer {
+	// CLOINK: user-acl — a changed user or a changed peer's owner matches too.
+	matchedByUser := anyInSet(nearUsers, r.changedUsers) || anyInSet(nearUsers, r.changedPeerUsers)
+	if !matchedByGroup && !matchedByPeer && !matchedByUser {
 		return
 	}
 
@@ -634,6 +707,9 @@ func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.Polic
 		if _, ok := r.outputGroups[gID]; ok {
 			r.affectedGroups[gID] = struct{}{}
 		}
+	}
+	if matchedByUser {
+		r.foldUserPeers(nearUsers)
 	}
 
 	// When the changed side IS a destination, the resources it targets are reached
@@ -652,9 +728,24 @@ func (r *resolver) foldPolicySideForRule(policy *types.Policy, rule *types.Polic
 	if res.Type == types.ResourceTypePeer && res.ID != "" {
 		r.affectedPeers[res.ID] = struct{}{}
 	}
+	// CLOINK: user-acl — fold the peers owned by the side's users.
+	r.foldUserPeers(ruleSideUsers(rule, side))
 	if side == sideDestination {
 		r.foldRoutersForResources(r.ruleDestinationResourceIDs(rule))
 		r.foldRoutingPeersForPolicy(policy)
+	}
+}
+
+// foldUserPeers adds every peer owned by userIDs to the affected peer set.
+// CLOINK: user-acl.
+func (r *resolver) foldUserPeers(userIDs []string) {
+	for _, userID := range userIDs {
+		if userID == "" {
+			continue
+		}
+		for peerID := range r.snap.userPeers[userID] {
+			r.affectedPeers[peerID] = struct{}{}
+		}
 	}
 }
 
@@ -765,7 +856,7 @@ func (r *resolver) foldPolicySourcesForResource(resourceID string, groupIDs []st
 			continue
 		}
 		log.WithContext(r.ctx).Tracef("foldPolicySourcesForResource: policy %s (%s) targets changed resource %s -> folding its source groups/peers", policy.ID, policy.Name, resourceID)
-		collectPolicySources(policy, r.affectedGroups, r.affectedPeers)
+		collectPolicySources(policy, r.affectedGroups, r.affectedPeers, r.snap.userPeers)
 	}
 }
 
@@ -813,7 +904,7 @@ func (r *resolver) foldPolicySourcesForResources(resourceIDs map[string]struct{}
 	for _, policy := range r.policies() {
 		if r.policyTargetsResources(policy, resourceIDs) {
 			log.WithContext(r.ctx).Tracef("foldPolicySourcesForResources: policy %s (%s) targets a changed resource -> folding its source groups/peers", policy.ID, policy.Name)
-			collectPolicySources(policy, r.affectedGroups, r.affectedPeers)
+			collectPolicySources(policy, r.affectedGroups, r.affectedPeers, r.snap.userPeers)
 		}
 	}
 }
@@ -1209,9 +1300,10 @@ func (r *resolver) addGroupResourceIDs(groupIDs map[string]struct{}, resourceIDs
 	}
 }
 
-// collectPolicySources folds the source groups/peers of a snapshot policy's enabled
-// rules (a disabled rule grants no access).
-func collectPolicySources(policy *types.Policy, groups, peers map[string]struct{}) {
+// collectPolicySources folds the source groups/users/peers of a snapshot policy's
+// enabled rules (a disabled rule grants no access) into groups, peers and userPeers.
+// CLOINK: user-acl.
+func collectPolicySources(policy *types.Policy, groups, peers map[string]struct{}, userPeers map[string]map[string]struct{}) {
 	for _, rule := range policy.Rules {
 		if !rule.Enabled {
 			continue
@@ -1219,6 +1311,14 @@ func collectPolicySources(policy *types.Policy, groups, peers map[string]struct{
 		addAll(groups, rule.Sources)
 		if rule.SourceResource.Type == types.ResourceTypePeer && rule.SourceResource.ID != "" {
 			peers[rule.SourceResource.ID] = struct{}{}
+		}
+		for _, userID := range rule.SourcesUsers {
+			if userID == "" {
+				continue
+			}
+			for peerID := range userPeers[userID] {
+				peers[peerID] = struct{}{}
+			}
 		}
 	}
 }

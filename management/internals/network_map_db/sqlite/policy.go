@@ -7,10 +7,11 @@ import (
 	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
 )
 
+// CLOINK: user-acl — select the user-scoped rule side columns too.
 const (
 	GetPoliciesQuery = `
 	select p.id, p.public_id, p.enabled, p.source_posture_checks, pr.enabled as rule_enabled, pr.action, pr.protocol, pr.bidirectional, 
-	pr.sources, pr.destinations, pr.source_resource, pr.destination_resource, pr.ports, pr.port_ranges,
+	pr.sources, pr.destinations, pr.sources_users, pr.destinations_users, pr.source_resource, pr.destination_resource, pr.ports, pr.port_ranges,
 	pr.authorized_groups, pr.authorized_user, pr.session_pub_key, pr.session_display_name
 	from policies as p
 	left join policy_rules as pr on p.id = pr.policy_id 

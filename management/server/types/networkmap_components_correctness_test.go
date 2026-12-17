@@ -1328,7 +1328,7 @@ func assertSSHEquivalence(t *testing.T, account *types.Account, peerID string, v
 	nm := componentsNetworkMap(account, peerID, validatedPeers)
 	require.NotNil(t, nm)
 
-	got := types.PeerSSHEnabledFromPolicies(account.Policies, peerID, peerGroupIDSet(account, peerID), account.Peers[peerID].SSHEnabled)
+	got := types.PeerSSHEnabledFromPolicies(account.Policies, peerID, account.Peers[peerID].UserID, peerGroupIDSet(account, peerID), account.Peers[peerID].SSHEnabled)
 	assert.Equalf(t, nm.EnableSSH, got, "PeerSSHEnabledFromPolicies mismatch for %s", peerID)
 }
 
@@ -1376,6 +1376,23 @@ func TestPeerSSHEnabledFromPolicies_MatchesMap_PeerAsDestinationResource(t *test
 
 	assertSSHEquivalence(t, account, "peer-5", validatedPeers)
 	assertSSHEquivalence(t, account, "peer-6", validatedPeers)
+}
+
+func TestPeerSSHEnabledFromPolicies_MatchesMap_DestinationUsers(t *testing.T) {
+	account, validatedPeers := scalableTestAccountWithoutDefaultPolicy(20, 2)
+	account.Peers["peer-10"].UserID = "user-dst"
+	account.Policies = append(account.Policies, &types.Policy{
+		ID: "policy-ssh-user", Name: "SSH to user", Enabled: true, AccountID: "test-account",
+		Rules: []*types.PolicyRule{{
+			ID: "rule-ssh-user", Name: "SSH to user-dst", Enabled: true,
+			Action: types.PolicyTrafficActionAccept, Protocol: types.PolicyRuleProtocolNetbirdSSH,
+			Sources:           []string{"group-0"},
+			DestinationsUsers: []string{"user-dst"},
+		}},
+	})
+
+	assertSSHEquivalence(t, account, "peer-10", validatedPeers)
+	assertSSHEquivalence(t, account, "peer-11", validatedPeers)
 }
 
 func TestPeerSSHEnabledFromPolicies_MatchesMap_DisabledSSHPolicy(t *testing.T) {

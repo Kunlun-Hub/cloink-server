@@ -88,10 +88,11 @@ func (nmd *NetworkMapData) ruleAdmissions(policy *nmdata.Policy, i int) (*admitt
 	rule := policy.Rules[i]
 	ra := &nmd.admissions().policies[policy].rules[i]
 	src := ra.sources.fill(func(failed *map[string]map[string]struct{}) []string {
-		return nmd.admitSide(rule.Sources, rule.SourceResource, policy.SourcePostureChecks, failed)
+		// CLOINK: user-acl — each side unions groups, users and the resource.
+		return nmd.admitSide(rule.Sources, rule.SourcesUsers, rule.SourceResource, policy.SourcePostureChecks, failed)
 	})
 	dst := ra.destinations.fill(func(failed *map[string]map[string]struct{}) []string {
-		return nmd.admitSide(rule.Destinations, rule.DestinationResource, nil, failed)
+		return nmd.admitSide(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, nil, failed)
 	})
 	return src, dst
 }
@@ -101,16 +102,15 @@ func (nmd *NetworkMapData) ruleAdmissions(policy *nmdata.Policy, i int) (*admitt
 func (nmd *NetworkMapData) resourcePolicySources(policy *nmdata.Policy) *admittedPeers {
 	pa := nmd.admissions().policies[policy]
 	return pa.sources.fill(func(failed *map[string]map[string]struct{}) []string {
-		if resource := policy.Rules[0].SourceResource; isPeerResource(resource) {
-			return nmd.getPeerFromResource(resource, policy.SourcePostureChecks, failed)
+		// CLOINK: user-acl — source side unions groups, users and peer resource.
+		// Legacy parity: a peer-typed resource on Rules[0] keeps the resource
+		// path scoped to that rule; otherwise groups/users union across rules.
+		rule0 := policy.Rules[0]
+		if isPeerResource(rule0.SourceResource) {
+			admitted := nmd.getPeersFromGroups(rule0.Sources, rule0.SourcesUsers, policy.SourcePostureChecks, failed)
+			return nmd.appendPeerResource(admitted, rule0.SourceResource, policy.SourcePostureChecks, failed)
 		}
-		var admitted []string
-		for _, pid := range nmd.getUniquePeerIDsFromGroupsIDs(policy.SourceGroups()) {
-			if nmd.admitPolicyPeer(pid, policy.SourcePostureChecks, failed) {
-				admitted = append(admitted, pid)
-			}
-		}
-		return admitted
+		return nmd.getPeersFromGroups(policy.SourceGroups(), policy.SourceUsers(), policy.SourcePostureChecks, failed)
 	})
 }
 
@@ -122,11 +122,10 @@ func (a *admittedPeers) fill(admit func(failed *map[string]map[string]struct{}) 
 	return a
 }
 
-func (nmd *NetworkMapData) admitSide(groups []string, resource nmdata.Resource, postureChecksIDs []string, failed *map[string]map[string]struct{}) []string {
-	if isPeerResource(resource) {
-		return nmd.getPeerFromResource(resource, postureChecksIDs, failed)
-	}
-	return nmd.getPeersFromGroups(groups, postureChecksIDs, failed)
+func (nmd *NetworkMapData) admitSide(groups, users []string, resource nmdata.Resource, postureChecksIDs []string, failed *map[string]map[string]struct{}) []string {
+	// CLOINK: user-acl — the three dimensions are a union on each side.
+	peerIDs := nmd.getPeersFromGroups(groups, users, postureChecksIDs, failed)
+	return nmd.appendPeerResource(peerIDs, resource, postureChecksIDs, failed)
 }
 
 // ruleFailures returns the posture failures of every enabled rule side. Every peer's
@@ -155,23 +154,28 @@ func (nmd *NetworkMapData) ruleFailures() map[string]map[string]struct{} {
 
 // sideAdmitsPeer reports whether the peer is an admitted member of a rule side,
 // resolving membership like getPeersFromGroups without walking the group members.
-func (nmd *NetworkMapData) sideAdmitsPeer(groups []string, resource nmdata.Resource, postureChecksIDs []string, peerID string, peerGroups map[string]struct{}) bool {
+// CLOINK: user-acl — a peer owned by a listed user is a member without a group.
+func (nmd *NetworkMapData) sideAdmitsPeer(groups, users []string, resource nmdata.Resource, postureChecksIDs []string, peerID string, peerGroups map[string]struct{}) bool {
 	member := false
 	if isPeerResource(resource) {
 		member = resource.ID == peerID
-	} else {
-		for _, gid := range groups {
-			group := nmd.Groups[gid]
-			if group == nil {
-				continue
-			}
-			_, inGroup := peerGroups[gid]
-			if group.IsGroupAll() || len(groups) == 1 {
-				member = inGroup
-				break
-			}
-			member = member || inGroup
+	}
+	groupMember := false
+	for _, gid := range groups {
+		group := nmd.Groups[gid]
+		if group == nil {
+			continue
 		}
+		_, inGroup := peerGroups[gid]
+		if group.IsGroupAll() || len(groups) == 1 {
+			groupMember = inGroup
+			break
+		}
+		groupMember = groupMember || inGroup
+	}
+	member = member || groupMember
+	if !member && nmdata.PeerMatchesAnyUser(nmd.Peers[peerID], users) {
+		member = true
 	}
 	if !member {
 		return false
@@ -214,6 +218,8 @@ func (nmd *NetworkMapData) postureCheckPeerIDs(postureChecksID string) map[strin
 		for _, pid := range nmd.getUniquePeerIDsFromGroupsIDs(policy.SourceGroups()) {
 			peerIDs[pid] = struct{}{}
 		}
+		// CLOINK: user-acl — source users' peers carry the policy posture checks.
+		nmd.addUserPeerIDs(peerIDs, policy.SourceUsers())
 		for _, rule := range policy.Rules {
 			if rule != nil && isPeerResource(rule.SourceResource) {
 				peerIDs[rule.SourceResource.ID] = struct{}{}
