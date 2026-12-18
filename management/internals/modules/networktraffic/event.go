@@ -4,6 +4,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/netbirdio/netbird/shared/management/http/api"
@@ -54,9 +55,9 @@ const (
 	EndpointTypeUnknown      = "UNKNOWN"
 	EndpointTypePeer         = "PEER"
 	EndpointTypeHostResource = "HOST_RESOURCE"
-	// Subnet and domain resources are recognised by the dashboard even though
-	// the collector currently resolves every published resource to
-	// HOST_RESOURCE, so a resource-only query keeps working if they appear.
+	// Subnet and domain resources stay distinct from HOST_RESOURCE so the
+	// dashboard can tell them apart; explicit client resource references
+	// resolve to HOST_RESOURCE, while prefix matching can yield SUBNET_RESOURCE.
 	EndpointTypeSubnetResource = "SUBNET_RESOURCE"
 	EndpointTypeDomainResource = "DOMAIN_RESOURCE"
 
@@ -71,6 +72,12 @@ var ResourceEndpointTypes = []string{
 	EndpointTypeHostResource,
 	EndpointTypeSubnetResource,
 	EndpointTypeDomainResource,
+}
+
+// IsResourceEndpointType reports whether an endpoint type identifies a
+// published internal resource.
+func IsResourceEndpointType(endpointType string) bool {
+	return slices.Contains(ResourceEndpointTypes, endpointType)
 }
 
 // Group is a read-only projection of persisted events sharing one flow signature.

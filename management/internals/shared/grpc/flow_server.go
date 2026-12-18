@@ -473,7 +473,7 @@ func shouldPersistFlow(fields *proto.FlowFields, source, destination *resolvedFl
 		return false
 	}
 	isP2P := source.Type == networktraffic.EndpointTypePeer && destination.Type == networktraffic.EndpointTypePeer
-	hasPublishedResource := source.Type == networktraffic.EndpointTypeHostResource || destination.Type == networktraffic.EndpointTypeHostResource
+	hasPublishedResource := networktraffic.IsResourceEndpointType(source.Type) || networktraffic.IsResourceEndpointType(destination.Type)
 	isExitNode := settings != nil && settings.FlowENCollectionEnabled &&
 		(len(fields.GetSourceResourceId()) > 0 || len(fields.GetDestResourceId()) > 0)
 	return isP2P || hasPublishedResource || isExitNode
@@ -645,7 +645,10 @@ func (s *FlowServer) resolveEndpoint(ctx context.Context, accountID string, rawI
 	address := networktraffic.FormatAddress(addr, uint16(port))
 	dbStore := s.accountManager.GetStore()
 	if len(resourceID) > 0 {
-		resource, err := dbStore.GetNetworkResourceByID(ctx, store.LockingStrengthNone, accountID, string(resourceID))
+		// Clients compute resource route IDs from the resource's public ID when
+		// the compact network map is used, while older paths and other callers
+		// send the internal ID, so resolve either form.
+		resource, err := dbStore.GetNetworkResourceByIDOrPublicID(ctx, store.LockingStrengthNone, accountID, string(resourceID))
 		if err == nil && resource != nil {
 			return &resolvedFlowEndpoint{ID: resource.ID, Type: networktraffic.EndpointTypeHostResource, Name: resource.Name, Address: address}, nil
 		}
