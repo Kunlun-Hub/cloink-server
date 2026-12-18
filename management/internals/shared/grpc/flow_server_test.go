@@ -126,6 +126,105 @@ func TestFlowServerEventsPersistsAndAcknowledges(t *testing.T) {
 	require.NoError(t, stream.CloseSend())
 }
 
+func TestFlowServerPersistsSubnetResourceByPublicID(t *testing.T) {
+	t.Setenv("NB_FLOW_TOKEN_SECRET", "flow-test-secret")
+	manager, err := networktraffic.NewConfigManager(&config.Config{})
+	require.NoError(t, err)
+
+	ctrl := gomock.NewController(t)
+	accountManager := account.NewMockManager(ctrl)
+	dbStore := store.NewMockStore(ctrl)
+	accountManager.EXPECT().GetStore().Return(dbStore).AnyTimes()
+
+	privateKey, err := wgtypes.GeneratePrivateKey()
+	require.NoError(t, err)
+	publicKey := privateKey.PublicKey()
+	reporter := &peer.Peer{
+		ID:        "peer-1",
+		AccountID: "account-1",
+		Key:       publicKey.String(),
+		IP:        netipMustParse("100.64.0.1"),
+		Name:      "laptop",
+		UserID:    "user-1",
+	}
+	// Clients built from the compact network map send the resource's public ID
+	// in the flow event; the server must resolve it to the internal ID.
+	resource := &resourceTypes.NetworkResource{
+		ID:       "d7v0vmgevt4s73c56840",
+		PublicID: "da7e8m8evt4s73cao290",
+		Name:     "home-network",
+		Type:     resourceTypes.Subnet,
+		Enabled:  true,
+		Prefix:   netip.MustParsePrefix("10.10.10.0/24"),
+	}
+	settings := &types.Settings{Extra: &types.ExtraSettings{FlowEnabled: true}}
+	dbStore.EXPECT().GetPeerByPeerPubKey(gomock.Any(), store.LockingStrengthNone, publicKey.String()).Return(reporter, nil)
+	dbStore.EXPECT().GetAccountSettings(gomock.Any(), store.LockingStrengthNone, "account-1").Return(settings, nil)
+	dbStore.EXPECT().GetPeerGroupIDs(gomock.Any(), store.LockingStrengthNone, "account-1", "peer-1").Return(nil, nil)
+	dbStore.EXPECT().GetPeerByIP(gomock.Any(), store.LockingStrengthNone, "account-1", gomock.Any()).DoAndReturn(func(_ context.Context, _ store.LockingStrength, _ string, ip net.IP) (*peer.Peer, error) {
+		if ip.String() == reporter.IP.String() {
+			return reporter, nil
+		}
+		return nil, status.Errorf(status.NotFound, "peer not found")
+	}).AnyTimes()
+	dbStore.EXPECT().GetNetworkResourceByIDOrPublicID(gomock.Any(), store.LockingStrengthNone, "account-1", resource.PublicID).Return(resource, nil)
+	dbStore.EXPECT().GetUserByUserID(gomock.Any(), store.LockingStrengthNone, "user-1").Return(&types.User{Name: "admin", Email: "admin@example.com"}, nil)
+	eventSaved := make(chan *networktraffic.Event, 1)
+	dbStore.EXPECT().CreateNetworkTrafficEvent(gomock.Any(), gomock.Any()).DoAndReturn(func(_ context.Context, event *networktraffic.Event) error {
+		eventSaved <- event
+		return nil
+	})
+
+	flowServer := NewFlowServer(accountManager)
+	flowServer.SetConfigManager(manager)
+	conn, cleanup := startFlowTestServer(t, flowServer)
+	defer cleanup()
+
+	payload, signature := manager.Sign("account-1", "peer-1")
+	ctx := metadata.AppendToOutgoingContext(context.Background(), "authorization", "Bearer "+signature+"."+payload)
+	stream, err := flowproto.NewFlowServiceClient(conn).Events(ctx)
+	require.NoError(t, err)
+	require.NoError(t, stream.Send(&flowproto.FlowEvent{IsInitiator: true}))
+	_, err = stream.Recv()
+	require.NoError(t, err)
+
+	eventID := uuid.New()
+	flowID := uuid.New()
+	now := time.Now().UTC()
+	require.NoError(t, stream.Send(&flowproto.FlowEvent{
+		EventId:     eventID[:],
+		Timestamp:   timestamppb.New(now),
+		PublicKey:   publicKey[:],
+		WindowStart: timestamppb.New(now.Add(-time.Second)),
+		WindowEnd:   timestamppb.New(now),
+		FlowFields: &flowproto.FlowFields{
+			FlowId:         flowID[:],
+			Type:           flowproto.Type_TYPE_UNKNOWN,
+			Direction:      flowproto.Direction_EGRESS,
+			Protocol:       6,
+			SourceIp:       net.ParseIP("100.64.0.1").To4(),
+			DestIp:         net.ParseIP("10.10.10.20").To4(),
+			DestResourceId: []byte(resource.PublicID),
+			ConnectionInfo: &flowproto.FlowFields_PortInfo{PortInfo: &flowproto.PortInfo{
+				SourcePort: 50000,
+				DestPort:   443,
+			}},
+			TxBytes: 256,
+		},
+	}))
+	eventAck, err := stream.Recv()
+	require.NoError(t, err)
+	require.Equal(t, eventID[:], eventAck.EventId)
+	saved := <-eventSaved
+	require.Equal(t, networktraffic.EndpointTypePeer, saved.SourceType)
+	require.Equal(t, networktraffic.EndpointTypeHostResource, saved.DestinationType)
+	require.Equal(t, resource.ID, saved.DestinationID, "saved resource must use the internal ID")
+	require.Equal(t, "home-network", saved.DestinationName)
+	require.Equal(t, "10.10.10.20:443", saved.DestinationAddress)
+	require.Equal(t, networktraffic.ConnectionTypeRouted, saved.ConnectionType)
+	require.NoError(t, stream.CloseSend())
+}
+
 func TestFlowServerAttributesRouterReportedFlowToOwnerUser(t *testing.T) {
 	t.Setenv("NB_FLOW_TOKEN_SECRET", "flow-test-secret")
 	manager, err := networktraffic.NewConfigManager(&config.Config{})
@@ -508,6 +607,8 @@ func TestShouldSkipNoisyFlow(t *testing.T) {
 func TestShouldPersistFlow(t *testing.T) {
 	peer := &resolvedFlowEndpoint{Type: networktraffic.EndpointTypePeer}
 	resource := &resolvedFlowEndpoint{Type: networktraffic.EndpointTypeHostResource}
+	subnet := &resolvedFlowEndpoint{Type: networktraffic.EndpointTypeSubnetResource}
+	domain := &resolvedFlowEndpoint{Type: networktraffic.EndpointTypeDomainResource}
 	unknown := &resolvedFlowEndpoint{Type: networktraffic.EndpointTypeUnknown}
 	dnsFields := &flowproto.FlowFields{
 		Protocol: flowProtocolUDP,
@@ -528,6 +629,9 @@ func TestShouldPersistFlow(t *testing.T) {
 		{name: "peer to peer", fields: &flowproto.FlowFields{}, source: peer, destination: peer, want: true},
 		{name: "peer to published resource", fields: &flowproto.FlowFields{}, source: peer, destination: resource, want: true},
 		{name: "published resource to peer", fields: &flowproto.FlowFields{}, source: resource, destination: peer, want: true},
+		{name: "peer to subnet resource", fields: &flowproto.FlowFields{}, source: peer, destination: subnet, want: true},
+		{name: "subnet resource to peer", fields: &flowproto.FlowFields{}, source: subnet, destination: peer, want: true},
+		{name: "peer to domain resource", fields: &flowproto.FlowFields{}, source: peer, destination: domain, want: true},
 		{name: "peer to unknown internet", fields: &flowproto.FlowFields{}, source: peer, destination: unknown, want: false},
 		{name: "DNS enabled", fields: dnsFields, source: peer, destination: unknown, settings: &types.ExtraSettings{FlowDnsCollectionEnabled: true}, want: true},
 		{name: "DNS disabled", fields: dnsFields, source: peer, destination: unknown, settings: &types.ExtraSettings{}, want: false},
@@ -603,15 +707,26 @@ func TestResolveEndpointMatchesPublishedResources(t *testing.T) {
 	accountManager.EXPECT().GetStore().Return(dbStore).AnyTimes()
 
 	resources := []*resourceTypes.NetworkResource{
-		{ID: "res-host", Name: "nas", Type: resourceTypes.Host, Enabled: true, Prefix: netip.MustParsePrefix("10.202.16.131/32")},
-		{ID: "res-subnet", Name: "office", Type: resourceTypes.Subnet, Enabled: true, Prefix: netip.MustParsePrefix("10.202.11.0/24")},
-		{ID: "res-disabled", Name: "old", Type: resourceTypes.Host, Enabled: false, Prefix: netip.MustParsePrefix("10.202.99.1/32")},
-		{ID: "res-domain", Name: "wiki", Type: resourceTypes.Domain, Enabled: true, Domain: "wiki.internal"},
+		{ID: "res-host", PublicID: "pub-host", Name: "nas", Type: resourceTypes.Host, Enabled: true, Prefix: netip.MustParsePrefix("10.202.16.131/32")},
+		{ID: "res-subnet", PublicID: "pub-subnet", Name: "office", Type: resourceTypes.Subnet, Enabled: true, Prefix: netip.MustParsePrefix("10.202.11.0/24")},
+		{ID: "res-disabled", PublicID: "pub-disabled", Name: "old", Type: resourceTypes.Host, Enabled: false, Prefix: netip.MustParsePrefix("10.202.99.1/32")},
+		{ID: "res-domain", PublicID: "pub-domain", Name: "wiki", Type: resourceTypes.Domain, Enabled: true, Domain: "wiki.internal"},
+	}
+	byID := map[string]*resourceTypes.NetworkResource{}
+	for _, resource := range resources {
+		byID[resource.ID] = resource
+		byID[resource.PublicID] = resource
 	}
 	dbStore.EXPECT().GetPeerByIP(gomock.Any(), store.LockingStrengthNone, "account-1", gomock.Any()).Return(nil, status.Errorf(status.NotFound, "peer not found")).AnyTimes()
 	// The resource list is cached per account, so the store is hit only once
 	// even though several resolutions run below.
 	dbStore.EXPECT().GetNetworkResourcesByAccountID(gomock.Any(), store.LockingStrengthNone, "account-1").Return(resources, nil).Times(1)
+	dbStore.EXPECT().GetNetworkResourceByIDOrPublicID(gomock.Any(), store.LockingStrengthNone, "account-1", gomock.Any()).DoAndReturn(func(_ context.Context, _ store.LockingStrength, _ string, id string) (*resourceTypes.NetworkResource, error) {
+		if resource, ok := byID[id]; ok {
+			return resource, nil
+		}
+		return nil, status.NewNetworkResourceNotFoundError(id)
+	}).AnyTimes()
 
 	flowServer := NewFlowServer(accountManager)
 
@@ -634,4 +749,26 @@ func TestResolveEndpointMatchesPublishedResources(t *testing.T) {
 	unknown, err := flowServer.resolveEndpoint(context.Background(), "account-1", net.ParseIP("192.0.2.10").To4(), 80, nil)
 	require.NoError(t, err)
 	require.Equal(t, networktraffic.EndpointTypeUnknown, unknown.Type)
+
+	// A client reporting the public resource ID resolves to the internal ID and
+	// is classified as a host resource, matching explicit internal ID reports.
+	for _, resourceID := range []string{"pub-subnet", "res-subnet"} {
+		resolved, err := flowServer.resolveEndpoint(context.Background(), "account-1", net.ParseIP("10.202.11.20").To4(), 80, []byte(resourceID))
+		require.NoError(t, err)
+		require.Equal(t, networktraffic.EndpointTypeHostResource, resolved.Type, "resource id %q", resourceID)
+		require.Equal(t, "res-subnet", resolved.ID, "resource id %q", resourceID)
+		require.Equal(t, "office", resolved.Name, "resource id %q", resourceID)
+	}
+
+	// A removed or unknown resource ID falls back to peer lookup then prefix
+	// matching instead of failing the event.
+	fallback, err := flowServer.resolveEndpoint(context.Background(), "account-1", net.ParseIP("10.202.11.21").To4(), 80, []byte("removed-resource"))
+	require.NoError(t, err)
+	require.Equal(t, networktraffic.EndpointTypeSubnetResource, fallback.Type)
+	require.Equal(t, "res-subnet", fallback.ID)
+	require.Equal(t, "office", fallback.Name)
+
+	missing, err := flowServer.resolveEndpoint(context.Background(), "account-1", net.ParseIP("192.0.2.11").To4(), 80, []byte("removed-resource"))
+	require.NoError(t, err)
+	require.Equal(t, networktraffic.EndpointTypeUnknown, missing.Type)
 }
