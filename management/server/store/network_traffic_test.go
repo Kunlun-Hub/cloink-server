@@ -105,25 +105,27 @@ func TestSqlStoreNetworkTrafficResourceOnlyFilter(t *testing.T) {
 	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("p2p", networktraffic.EndpointTypePeer, networktraffic.EndpointTypePeer, -4*time.Minute)))
 	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("resource", networktraffic.EndpointTypePeer, networktraffic.EndpointTypeHostResource, -3*time.Minute)))
 	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("reverse", networktraffic.EndpointTypeHostResource, networktraffic.EndpointTypePeer, -2*time.Minute)))
+	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("subnet", networktraffic.EndpointTypePeer, networktraffic.EndpointTypeSubnetResource, -90*time.Second)))
 	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("unknown", networktraffic.EndpointTypeUnknown, networktraffic.EndpointTypeUnknown, -time.Minute)))
 	require.NoError(t, dbStore.CreateNetworkTrafficEvent(ctx, event("domain", networktraffic.EndpointTypePeer, networktraffic.EndpointTypeDomainResource, -30*time.Second)))
 
 	base := networktraffic.Filter{Page: 1, PageSize: 10, SortBy: "timestamp", SortOrd: "desc"}
 	events, total, err := dbStore.GetAccountNetworkTrafficEvents(ctx, LockingStrengthNone, "account-1", base)
 	require.NoError(t, err)
-	require.Equal(t, int64(5), total)
-	require.Len(t, events, 5)
+	require.Equal(t, int64(6), total)
+	require.Len(t, events, 6)
 
 	// Resource access keeps both directions of a resource flow and drops P2P.
 	resourceOnly := base
 	resourceOnly.ResourceOnly = true
 	events, total, err = dbStore.GetAccountNetworkTrafficEvents(ctx, LockingStrengthNone, "account-1", resourceOnly)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), total)
-	require.Len(t, events, 3)
+	require.Equal(t, int64(4), total)
+	require.Len(t, events, 4)
 	require.Equal(t, "event-domain", events[0].ID)
-	require.Equal(t, "event-reverse", events[1].ID)
-	require.Equal(t, "event-resource", events[2].ID)
+	require.Equal(t, "event-subnet", events[1].ID)
+	require.Equal(t, "event-reverse", events[2].ID)
+	require.Equal(t, "event-resource", events[3].ID)
 
 	destinationType := networktraffic.EndpointTypeHostResource
 	byDestination := base
@@ -137,6 +139,6 @@ func TestSqlStoreNetworkTrafficResourceOnlyFilter(t *testing.T) {
 	// Grouped queries share the same filter, so the page totals stay consistent.
 	groups, groupTotal, err := dbStore.GetAccountNetworkTrafficGroups(ctx, LockingStrengthNone, "account-1", resourceOnly)
 	require.NoError(t, err)
-	require.Equal(t, int64(3), groupTotal)
-	require.Len(t, groups, 3)
+	require.Equal(t, int64(4), groupTotal)
+	require.Len(t, groups, 4)
 }
