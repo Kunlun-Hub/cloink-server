@@ -89,6 +89,9 @@ func NewProvider(ctx context.Context, config *Config) (*Provider, error) {
 		stor.Close()
 		return nil, fmt.Errorf("failed to ensure local connector: %w", err)
 	}
+	if err := syncClientAllowedConnectors(ctx, stor); err != nil {
+		logger.Warn("failed to sync client allowed connectors", "error", err)
+	}
 
 	// Ensure issuer ends with /oauth2 for proper path mounting
 	issuer := strings.TrimSuffix(config.Issuer, "/")
@@ -166,7 +169,7 @@ func NewProviderFromYAML(ctx context.Context, yamlConfig *YAMLConfig) (*Provider
 		return nil, fmt.Errorf("failed to open storage: %w", err)
 	}
 
-	if err := initializeStorage(ctx, stor, yamlConfig); err != nil {
+	if err := initializeStorageWithLogger(ctx, stor, yamlConfig, logger); err != nil {
 		stor.Close()
 		return nil, err
 	}
@@ -229,6 +232,14 @@ func getSigner(ctx context.Context, stor storage.Storage, yamlConfig *YAMLConfig
 
 // initializeStorage sets up connectors, passwords, and clients in storage
 func initializeStorage(ctx context.Context, stor storage.Storage, cfg *YAMLConfig) error {
+	return initializeStorageWithLogger(ctx, stor, cfg, slog.Default())
+}
+
+// initializeStorageWithLogger sets up connectors, passwords, and clients in storage
+func initializeStorageWithLogger(ctx context.Context, stor storage.Storage, cfg *YAMLConfig, logger *slog.Logger) error {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	if cfg.EnablePasswordDB {
 		if err := ensureLocalConnector(ctx, stor); err != nil {
 			return fmt.Errorf("failed to ensure local connector: %w", err)
@@ -240,7 +251,13 @@ func initializeStorage(ctx context.Context, stor storage.Storage, cfg *YAMLConfi
 	if err := ensureStaticClients(ctx, stor, cfg.StaticClients); err != nil {
 		return err
 	}
-	return ensureStaticConnectors(ctx, stor, cfg.StaticConnectors)
+	if err := ensureStaticConnectors(ctx, stor, cfg.StaticConnectors); err != nil {
+		return err
+	}
+	if err := syncClientAllowedConnectors(ctx, stor); err != nil {
+		logger.Warn("failed to sync client allowed connectors", "error", err)
+	}
+	return nil
 }
 
 // ensureStaticPasswords creates or updates static passwords in storage
@@ -483,6 +500,10 @@ func (p *Provider) EnsureDefaultClients(ctx context.Context, dashboardURIs, cliU
 		}); err != nil {
 			return fmt.Errorf("failed to update client %s: %w", client.ID, err)
 		}
+	}
+
+	if err := syncClientAllowedConnectors(ctx, p.storage); err != nil {
+		p.logger.Warn("failed to sync client allowed connectors", "error", err)
 	}
 
 	p.logger.Info("default OIDC clients ensured")
