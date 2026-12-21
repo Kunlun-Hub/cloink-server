@@ -48,6 +48,10 @@ func (p *Provider) CreateConnector(ctx context.Context, cfg *ConnectorConfig) (*
 		return nil, fmt.Errorf("failed to create connector: %w", err)
 	}
 
+	if err := addConnectorToClientWhitelists(ctx, p.storage, cfg.ID); err != nil {
+		p.logger.Warn("failed to add connector to client allowed connectors", "id", cfg.ID, "error", err)
+	}
+
 	p.logger.Info("connector created", "id", cfg.ID, "type", cfg.Type)
 	return cfg, nil
 }
@@ -161,6 +165,10 @@ func (p *Provider) DeleteConnector(ctx context.Context, id string) error {
 
 	if err := p.storage.DeleteConnector(ctx, id); err != nil {
 		return fmt.Errorf("failed to delete connector: %w", err)
+	}
+
+	if err := removeConnectorFromClientWhitelists(ctx, p.storage, id); err != nil {
+		p.logger.Warn("failed to remove connector from client allowed connectors", "id", id, "error", err)
 	}
 
 	p.logger.Info("connector deleted", "id", id)
@@ -418,6 +426,10 @@ func (p *Provider) DisableLocalAuth(ctx context.Context) error {
 	// Delete the local connector
 	if err := p.storage.DeleteConnector(ctx, "local"); err != nil {
 		return fmt.Errorf("failed to delete local connector: %w", err)
+	}
+
+	if err := removeConnectorFromClientWhitelists(ctx, p.storage, LocalConnectorID); err != nil {
+		p.logger.Warn("failed to remove local connector from client allowed connectors", "error", err)
 	}
 
 	p.logger.Info("local authentication disabled")
