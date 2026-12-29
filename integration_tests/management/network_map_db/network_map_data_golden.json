@@ -258,6 +258,8 @@
             "ID": "domain-331",
             "Type": "domain"
           },
+          "DestinationNetworks": null,
+          "DestinationResources": null,
           "Ports": [
             "8080",
             "8443"
