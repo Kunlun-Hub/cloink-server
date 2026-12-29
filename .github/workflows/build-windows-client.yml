@@ -7,6 +7,14 @@ on:
         description: "Version to embed (e.g. 0.83.1); defaults to the nearest release tag"
         required: false
         default: ""
+      management_url:
+        description: "Management URL embedded in the client (default: production)"
+        required: false
+        default: ""
+      release_api_url:
+        description: "Release API URL embedded in the client (default: production)"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -23,7 +31,8 @@ jobs:
     name: Build Windows amd64 client + installer
     runs-on: ubuntu-24.04
     env:
-      CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
+      CLOINK_RELEASE_API_URL: ${{ inputs.release_api_url || 'https://cloink.4w.ink/api/version-releases/public' }}
+      CLOINK_MANAGEMENT_URL: ${{ inputs.management_url || 'https://cloink.4w.ink:443' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -112,7 +121,7 @@ jobs:
           COMMIT=$(git rev-parse HEAD)
           DATE=$(git log -1 --format=%cI)
           go build -tags load_wgnt_from_rsrc \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${{ steps.ver.outputs.version }} -X main.commit=$COMMIT -X main.date=$DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${{ steps.ver.outputs.version }} -X main.commit=$COMMIT -X main.date=$DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$CLOINK_MANAGEMENT_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$CLOINK_MANAGEMENT_URL" \
             -o dist/cloink_windows_amd64/cloink.exe ./client
 
       - name: Build cloink-ui.exe (desktop UI)
@@ -123,7 +132,7 @@ jobs:
           GOARCH: amd64
         run: |
           go build -tags production \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${{ steps.ver.outputs.version }} -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -H windowsgui" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=${{ steps.ver.outputs.version }} -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$CLOINK_MANAGEMENT_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$CLOINK_MANAGEMENT_URL -H windowsgui" \
             -o dist/cloink_windows_amd64/cloink-ui.exe ./client/ui
 
       - name: Download wintun

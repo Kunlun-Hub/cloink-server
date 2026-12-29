@@ -7,6 +7,14 @@ on:
         description: "Version to embed (for example 0.83.1); defaults to the nearest release tag"
         required: false
         default: ""
+      management_url:
+        description: "Management URL embedded in the client (default: production)"
+        required: false
+        default: ""
+      release_api_url:
+        description: "Release API URL embedded in the client (default: production)"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -52,7 +60,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     env:
-      CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
+      CLOINK_RELEASE_API_URL: ${{ inputs.release_api_url || 'https://cloink.4w.ink/api/version-releases/public' }}
+      CLOINK_MANAGEMENT_URL: ${{ inputs.management_url || 'https://cloink.4w.ink:443' }}
     strategy:
       fail-fast: false
       matrix:
@@ -116,7 +125,7 @@ jobs:
             build_env+=(GOARM="$TARGET_GOARM")
           fi
           "${build_env[@]}" go build -tags load_wgnt_from_rsrc \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$CLOINK_MANAGEMENT_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$CLOINK_MANAGEMENT_URL" \
             -o "$bundle/cloink${TARGET_EXTENSION}" ./client
 
           archive="cloink_${TARGET_OS}_${TARGET_LABEL}_${BUILD_VERSION}.${ARCHIVE_FORMAT}"
@@ -141,7 +150,8 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04
     env:
-      CLOINK_RELEASE_API_URL: https://cloink.4w.ink/api/version-releases/public
+      CLOINK_RELEASE_API_URL: ${{ inputs.release_api_url || 'https://cloink.4w.ink/api/version-releases/public' }}
+      CLOINK_MANAGEMENT_URL: ${{ inputs.management_url || 'https://cloink.4w.ink:443' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -188,10 +198,10 @@ jobs:
           bundle="dist/cloink_linux_amd64_${BUILD_VERSION}"
           mkdir -p "$bundle"
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags load_wgnt_from_rsrc \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$CLOINK_MANAGEMENT_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$CLOINK_MANAGEMENT_URL" \
             -o "$bundle/cloink" ./client
           CGO_ENABLED=1 GOOS=linux GOARCH=amd64 go build -tags production \
-            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL" \
+            -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=$BUILD_VERSION -X main.commit=$BUILD_COMMIT -X main.date=$BUILD_DATE -X main.builtBy=github-actions -X github.com/netbirdio/netbird/version.DefaultReleaseAPIURL=$CLOINK_RELEASE_API_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultManagementURL=$CLOINK_MANAGEMENT_URL -X github.com/netbirdio/netbird/client/internal/profilemanager.DefaultAdminURL=$CLOINK_MANAGEMENT_URL" \
             -o "$bundle/cloink-ui" ./client/ui
 
           archive="cloink_linux_amd64_${BUILD_VERSION}.tar.gz"
