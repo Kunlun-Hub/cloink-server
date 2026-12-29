@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -369,8 +370,11 @@ func TestEnvelopeToNetworkMap_PeerDestinationResourcesPerRuleClones(t *testing.T
 	peer := func(id, key string, host byte) *nmdata.Peer {
 		return &nmdata.Peer{
 			ID: id, Key: key, DNSLabel: id,
-			IP:   netip.AddrFrom4([4]byte{100, 64, 0, host}),
-			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+			IP: netip.AddrFrom4([4]byte{100, 64, 0, host}),
+			Meta: nmdata.PeerSystemMeta{
+				WtVersion:    "0.40.0",
+				Capabilities: []int32{nmdata.PeerCapabilitySourcePrefixes},
+			},
 		}
 	}
 
@@ -438,7 +442,7 @@ func TestEnvelopeToNetworkMap_PeerDestinationResourcesPerRuleClones(t *testing.T
 		"443": string(types.PolicyTrafficActionDrop),
 	}, clonePorts, "both rule ports and actions must survive on distinct clones")
 
-	fullRules := networkmap.ToProtocolFirewallRules(fullNM.FirewallRules, false, false)
+	fullRules := networkmap.ToProtocolFirewallRules(fullNM.FirewallRules, false, true)
 	require.NotEmpty(t, fullRules)
 	assert.ElementsMatch(t, protoFirewallRuleKeys(fullRules),
 		protoFirewallRuleKeys(result.NetworkMap.FirewallRules),
@@ -459,8 +463,12 @@ func protoFirewallRuleKeys(rules []*proto.FirewallRule) []string {
 		if rule == nil {
 			continue
 		}
+		prefixes := make([]string, 0, len(rule.SourcePrefixes))
+		for _, prefix := range rule.SourcePrefixes {
+			prefixes = append(prefixes, fmt.Sprintf("%x", prefix))
+		}
 		keys = append(keys, fmt.Sprintf("%s|%d|%d|%d|%s",
-			rule.PeerIP, rule.Direction, rule.Action, rule.Protocol, rule.Port))
+			strings.Join(prefixes, ","), rule.Direction, rule.Action, rule.Protocol, rule.Port))
 	}
 	return keys
 }
