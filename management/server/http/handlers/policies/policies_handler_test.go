@@ -746,3 +746,77 @@ func TestPoliciesWritePolicy_NetworkDestinationCombinationRejected(t *testing.T)
 		})
 	}
 }
+
+func TestPoliciesWritePolicy_DestinationResourcesPeerUnionWithGroupsAndUsers(t *testing.T) {
+	p := initPoliciesTestData()
+	body := `{
+		"Name":"Peer resource in list",
+		"Rules":[{
+			"Name":"Peer list union rule",
+			"Protocol":"all",
+			"Action":"accept",
+			"Bidirectional":false,
+			"Sources":["F"],
+			"sources_users":["user-1"],
+			"Destinations":["G"],
+			"destinations_users":["user-2"],
+			"destination_resources":[
+				{"id":"peer-2","type":"peer"}
+			]
+		}]
+	}`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var policy api.Policy
+	require.NoError(t, json.NewDecoder(recorder.Body).Decode(&policy))
+	require.Len(t, policy.Rules, 1)
+	rule := policy.Rules[0]
+	require.NotNil(t, rule.DestinationResources)
+	assert.Equal(t, []api.Resource{{Id: "peer-2", Type: api.ResourceTypePeer}}, *rule.DestinationResources)
+	assert.Equal(t, &[]api.GroupMinimum{{Id: "G"}}, rule.Destinations)
+	assert.Equal(t, &[]string{"user-2"}, rule.DestinationsUsers)
+}
+
+func TestPoliciesWritePolicy_MixedPeerAndNonPeerDestinationResourcesWithGroupsRejected(t *testing.T) {
+	p := initPoliciesTestData()
+	body := `{
+		"Name":"Mixed resource list",
+		"Rules":[{
+			"Name":"Mixed rule",
+			"Protocol":"all",
+			"Action":"accept",
+			"Sources":["F"],
+			"Destinations":["G"],
+			"destination_resources":[
+				{"id":"peer-2","type":"peer"},
+				{"id":"res-1","type":"host"}
+			]
+		}]
+	}`
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+	req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+		UserId:    "test_user",
+		Domain:    "hotmail.com",
+		AccountId: "test_id",
+	})
+
+	router := mux.NewRouter()
+	router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+	router.ServeHTTP(recorder, req)
+
+	assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code)
+}

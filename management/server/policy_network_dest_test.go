@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,8 @@ type policyDestinationTestEnv struct {
 	resourceB    string
 	resourceC    string
 	otherRes     string
+	peerID       string
+	otherPeerID  string
 }
 
 func setupPolicyDestinationTestEnv(t *testing.T) policyDestinationTestEnv {
@@ -72,6 +75,13 @@ func setupPolicyDestinationTestEnv(t *testing.T) policyDestinationTestEnv {
 	}
 
 	require.NoError(t, manager.CreateGroup(ctx, env.accountID, env.userID, &types.Group{ID: "group-1", Name: "group-1"}))
+
+	setupKey, err := manager.CreateSetupKey(ctx, env.accountID, "policy-dest-key", types.SetupKeyReusable, time.Hour, nil, 999, env.userID, false, false)
+	require.NoError(t, err)
+	env.peerID = addPeerToAccount(t, manager, env.accountID, setupKey.Key).ID
+	otherSetupKey, err := manager.CreateSetupKey(ctx, env.otherAccount, "policy-dest-other-key", types.SetupKeyReusable, time.Hour, nil, 999, env.otherUserID, false, false)
+	require.NoError(t, err)
+	env.otherPeerID = addPeerToAccount(t, manager, env.otherAccount, otherSetupKey.Key).ID
 
 	for _, resource := range []*resourceTypes.NetworkResource{
 		{ID: env.resourceA, NetworkID: env.networkA, AccountID: env.accountID, Name: "res-a", Type: resourceTypes.Host, Enabled: true},
@@ -225,6 +235,69 @@ func TestSavePolicy_DestinationTargetsRejectUnknownAndCrossAccount(t *testing.T)
 			assert.Contains(t, err.Error(), tt.wantError)
 			_, ok := status.FromError(err)
 			assert.True(t, ok, "validation errors must be typed status errors")
+		})
+	}
+}
+
+// Peer-typed entries in DestinationResources do not trigger the non-peer
+// exclusivity: they union with destination groups and users and are validated
+// against the account's peers. CLOINK: policy-network-dest.
+func TestSavePolicy_DestinationResourcesPeerResourcesUnion(t *testing.T) {
+	env := setupPolicyDestinationTestEnv(t)
+	ctx := context.Background()
+
+	rule := sourceRule()
+	rule.Sources = []string{"group-1"}
+	rule.Destinations = []string{"group-1"}
+	rule.DestinationsUsers = []string{env.userID}
+	rule.DestinationResources = []types.Resource{
+		{ID: env.peerID, Type: types.ResourceTypePeer},
+		{ID: env.peerID, Type: types.ResourceTypePeer},
+	}
+
+	policy, err := env.manager.SavePolicy(ctx, env.accountID, env.userID, destinationPolicy(rule), true)
+	require.NoError(t, err, "a peer resource list may union with destination groups and users")
+
+	stored, err := env.manager.GetPolicy(ctx, env.accountID, policy.ID, env.userID)
+	require.NoError(t, err)
+	require.Len(t, stored.Rules, 1)
+	assert.Equal(t, []types.Resource{{ID: env.peerID, Type: types.ResourceTypePeer}}, stored.Rules[0].DestinationResources)
+	assert.Equal(t, []string{"group-1"}, stored.Rules[0].Destinations)
+	assert.Equal(t, []string{env.userID}, stored.Rules[0].DestinationsUsers)
+
+	// A mixed list containing a non-peer resource keeps the exclusivity.
+	mixed := sourceRule()
+	mixed.Sources = []string{"group-1"}
+	mixed.Destinations = []string{"group-1"}
+	mixed.DestinationResources = []types.Resource{
+		{ID: env.peerID, Type: types.ResourceTypePeer},
+		{ID: env.resourceA, Type: types.ResourceTypeHost},
+	}
+	_, err = env.manager.SavePolicy(ctx, env.accountID, env.userID, destinationPolicy(mixed), true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "cannot be combined")
+}
+
+func TestSavePolicy_DestinationResourcesPeerMustBelongToAccount(t *testing.T) {
+	env := setupPolicyDestinationTestEnv(t)
+	ctx := context.Background()
+
+	for _, tc := range []struct {
+		name      string
+		peerID    string
+		wantError string
+	}{
+		{name: "unknown peer", peerID: "missing-peer", wantError: "invalid destination resource ID: missing-peer"},
+		{name: "cross-account peer", peerID: env.otherPeerID, wantError: "invalid destination resource ID: " + env.otherPeerID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rule := sourceRule()
+			rule.DestinationResources = []types.Resource{{ID: tc.peerID, Type: types.ResourceTypePeer}}
+			_, err := env.manager.SavePolicy(ctx, env.accountID, env.userID, destinationPolicy(rule), true)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+			_, ok := status.FromError(err)
+			assert.True(t, ok)
 		})
 	}
 }

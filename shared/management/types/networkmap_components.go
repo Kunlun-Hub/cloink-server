@@ -272,8 +272,9 @@ func (c *NetworkMapComponents) applyPolicyRule(
 	generateResources func(*nmdata.PolicyRule, []*nmdata.Peer, int),
 	state *PeerConnResolveState,
 ) {
-	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, rule.SourcesUsers, targetPeerID, sourcePostureChecks)
-	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, rule.DestinationsUsers, targetPeerID, nil)
+	sourcePeers, peerInSources := c.resolveRuleEndpoint(rule.SourceResource, rule.Sources, rule.SourcesUsers, nil, targetPeerID, sourcePostureChecks)
+	// CLOINK: policy-network-dest — DestinationResources may list extra peer resources.
+	destinationPeers, peerInDestinations := c.resolveRuleEndpoint(rule.DestinationResource, rule.Destinations, rule.DestinationsUsers, rule.DestinationResources, targetPeerID, nil)
 
 	cb := RuleAuthCallbacks{
 		CollectSSHUsers: func(r *nmdata.PolicyRule, t map[string]map[string]struct{}) {
@@ -292,6 +293,7 @@ func (c *NetworkMapComponents) resolveRuleEndpoint(
 	resource nmdata.Resource,
 	groups []string,
 	users []string,
+	extraResources []nmdata.Resource,
 	peerID string,
 	postureChecks []string,
 ) ([]*nmdata.Peer, bool) {
@@ -299,6 +301,12 @@ func (c *NetworkMapComponents) resolveRuleEndpoint(
 	peerIDs := c.getUniquePeerIDsFromGroupsAndUsers(groups, users)
 	if resource.Type == string(ResourceTypePeer) && resource.ID != "" {
 		peerIDs = appendUniquePeerID(peerIDs, resource.ID)
+	}
+	// CLOINK: policy-network-dest — peer entries in DestinationResources union in too.
+	for _, extra := range extraResources {
+		if extra.Type == string(ResourceTypePeer) && extra.ID != "" {
+			peerIDs = appendUniquePeerID(peerIDs, extra.ID)
+		}
 	}
 	return c.filterPolicyPeers(peerIDs, peerID, postureChecks)
 }

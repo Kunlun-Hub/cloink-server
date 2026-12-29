@@ -619,6 +619,34 @@ func ruleSideResource(rule *types.PolicyRule, side policySide) types.Resource {
 	return rule.SourceResource
 }
 
+// ruleSidePeerResources returns the peer-typed resources on the given side:
+// SourceResource on the source side, and DestinationResource plus any peer-typed
+// DestinationResources entries on the destination side. CLOINK: policy-network-dest.
+func ruleSidePeerResources(rule *types.PolicyRule, side policySide) []types.Resource {
+	var resources []types.Resource
+	res := ruleSideResource(rule, side)
+	if res.Type == types.ResourceTypePeer && res.ID != "" {
+		resources = append(resources, res)
+	}
+	if side == sideDestination {
+		for _, extra := range rule.DestinationResources {
+			if extra.Type == types.ResourceTypePeer && extra.ID != "" {
+				resources = append(resources, extra)
+			}
+		}
+	}
+	return resources
+}
+
+func anyPeerResourceInSet(resources []types.Resource, set map[string]struct{}) bool {
+	for _, res := range resources {
+		if isDirectPeerInSet(res, set) {
+			return true
+		}
+	}
+	return false
+}
+
 // foldPolicySide folds one side of a policy down to affected peers: its groups
 // (resolved to members in expand) and its direct peer. When the side is the
 // DESTINATION and references a network resource (directly or via a destination
@@ -632,8 +660,7 @@ func (r *resolver) foldPolicySide(policy *types.Policy, side policySide) {
 	}
 	for _, rule := range policy.Rules {
 		addAll(r.affectedGroups, ruleSideGroups(rule, side))
-		res := ruleSideResource(rule, side)
-		if res.Type == types.ResourceTypePeer && res.ID != "" {
+		for _, res := range ruleSidePeerResources(rule, side) {
 			r.affectedPeers[res.ID] = struct{}{}
 		}
 		// CLOINK: user-acl — fold the peers owned by the side's users.
@@ -686,10 +713,9 @@ func (r *resolver) collectFromPolicies() {
 func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.PolicyRule, side policySide) {
 	nearGroups := ruleSideGroups(rule, side)
 	nearUsers := ruleSideUsers(rule, side)
-	nearResource := ruleSideResource(rule, side)
 
 	matchedByGroup := anyInSet(nearGroups, r.linkGroups)
-	matchedByPeer := isDirectPeerInSet(nearResource, r.changedPeers)
+	matchedByPeer := anyPeerResourceInSet(ruleSidePeerResources(rule, side), r.changedPeers)
 	// CLOINK: user-acl — a changed user or a changed peer's owner matches too.
 	matchedByUser := anyInSet(nearUsers, r.changedUsers) || anyInSet(nearUsers, r.changedPeerUsers)
 	if !matchedByGroup && !matchedByPeer && !matchedByUser {
@@ -724,8 +750,7 @@ func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.Polic
 // for a destination side the routers of that rule's destination resources.
 func (r *resolver) foldPolicySideForRule(policy *types.Policy, rule *types.PolicyRule, side policySide) {
 	addAll(r.affectedGroups, ruleSideGroups(rule, side))
-	res := ruleSideResource(rule, side)
-	if res.Type == types.ResourceTypePeer && res.ID != "" {
+	for _, res := range ruleSidePeerResources(rule, side) {
 		r.affectedPeers[res.ID] = struct{}{}
 	}
 	// CLOINK: user-acl — fold the peers owned by the side's users.

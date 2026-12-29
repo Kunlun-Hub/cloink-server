@@ -168,7 +168,7 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 		// resource-like and stay mutually exclusive with groups and users; a peer
 		// destination resource keeps its legacy union behavior.
 		hasNonPeerDestinationResource := (hasDestinationResource && !isPeerRuleResource(rule.DestinationResource)) ||
-			hasDestinationNetworks || hasDestinationResources
+			hasDestinationNetworks || destinationResourcesHaveNonPeerAPI(rule.DestinationResources)
 		if hasNonPeerDestinationResource && (hasDestinations || hasDestinationsUsers) {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource or destination network"), w)
 			return
@@ -411,6 +411,22 @@ func (h *handler) getPolicy(w http.ResponseWriter, r *http.Request) {
 // sides. CLOINK: user-acl.
 func isPeerRuleResource(resource *api.Resource) bool {
 	return resource != nil && resource.Type == api.ResourceTypePeer
+}
+
+// destinationResourcesHaveNonPeerAPI reports whether the list contains any
+// non-peer resource. A list of peer resources may union with destination groups
+// and users; any non-peer entry keeps the resource-like exclusivity.
+// CLOINK: policy-network-dest.
+func destinationResourcesHaveNonPeerAPI(resources *[]api.Resource) bool {
+	if resources == nil {
+		return false
+	}
+	for i := range *resources {
+		if !isPeerRuleResource(&(*resources)[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {

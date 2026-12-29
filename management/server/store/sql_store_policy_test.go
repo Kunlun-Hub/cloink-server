@@ -173,6 +173,7 @@ func TestSqlStore_GetPolicyRulesByResourceID(t *testing.T) {
 	)))
 	require.NoError(t, store.CreatePolicy(ctx, newPolicy("policy-destination", accountID,
 		&types.PolicyRule{ID: "rule-destination", Enabled: true, Sources: []string{"groupA"}, DestinationResource: resource, Action: types.PolicyTrafficActionAccept},
+		&types.PolicyRule{ID: "rule-destination-list", Enabled: true, Sources: []string{"groupA"}, DestinationResources: []types.Resource{resource}, Action: types.PolicyTrafficActionAccept},
 		&types.PolicyRule{ID: "rule-unrelated", Enabled: true, Sources: []string{"groupA"}, Destinations: []string{"groupB"}, Action: types.PolicyTrafficActionAccept},
 	)))
 	require.NoError(t, store.CreatePolicy(ctx, newPolicy("policy-other-account", otherAccountID,
@@ -186,7 +187,7 @@ func TestSqlStore_GetPolicyRulesByResourceID(t *testing.T) {
 	for _, rule := range rules {
 		ruleIDs = append(ruleIDs, rule.ID)
 	}
-	assert.ElementsMatch(t, []string{"rule-source", "rule-destination"}, ruleIDs, "only rules of the account that reference the resource must be returned")
+	assert.ElementsMatch(t, []string{"rule-source", "rule-destination", "rule-destination-list"}, ruleIDs, "only rules of the account that reference the resource must be returned")
 }
 
 func TestSqlStore_PolicyRuleUserListsRoundTrip(t *testing.T) {

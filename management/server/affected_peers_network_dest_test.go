@@ -257,3 +257,41 @@ func TestPolicyDeleteProtection_NetworkAndResourceDestinationTargets(t *testing.
 		assert.Contains(t, err.Error(), policy.Name)
 	})
 }
+
+// A peer-typed DestinationResources entry unions with destination groups and
+// must participate in affected peer resolution on policy and endpoint changes.
+// CLOINK: policy-network-dest.
+func TestAffectedPeers_DestinationResourcesPeerUnion(t *testing.T) {
+	s := setupRouterScenario(t, true)
+	ctx := context.Background()
+
+	policy := &types.Policy{
+		Enabled: true,
+		Name:    "group-and-peer-destinations",
+		Rules: []*types.PolicyRule{{
+			Enabled:              true,
+			Sources:              []string{s.sourceGroupID},
+			Destinations:         []string{s.routerPeerGroupID},
+			DestinationResources: []types.Resource{{ID: s.routerPeerID, Type: types.ResourceTypePeer}},
+			Action:               types.PolicyTrafficActionAccept,
+			Protocol:             types.PolicyRuleProtocolALL,
+		}},
+	}
+	saved, err := s.manager.SavePolicy(ctx, s.accountID, userID, policy, true)
+	require.NoError(t, err)
+
+	affected := s.resolvePolicyAffected(ctx, saved)
+	assert.Contains(t, affected, s.sourcePeerID, "source group member must be affected")
+	assert.Contains(t, affected, s.routerGroupPeerID, "destination group member must be affected")
+	assert.Contains(t, affected, s.routerPeerID, "peer-typed DestinationResources entry must be affected")
+	assert.NotContains(t, affected, s.unrelatedPeerID, "unrelated peer must not be affected")
+
+	affected = s.resolveChangeAffected(ctx, affectedpeers.Change{ChangedGroupIDs: []string{s.sourceGroupID}})
+	assert.Contains(t, affected, s.sourcePeerID)
+	assert.Contains(t, affected, s.routerGroupPeerID, "destination group must refresh when the source group changes")
+	assert.Contains(t, affected, s.routerPeerID, "peer resource destination must refresh when the source group changes")
+
+	affected = s.resolveChangeAffected(ctx, affectedpeers.Change{ChangedPeerIDs: []string{s.routerPeerID}})
+	assert.Contains(t, affected, s.sourcePeerID, "source peers must refresh when a destination peer resource changes")
+	assert.Contains(t, affected, s.routerPeerID)
+}

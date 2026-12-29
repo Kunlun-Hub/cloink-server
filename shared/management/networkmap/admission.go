@@ -89,10 +89,11 @@ func (nmd *NetworkMapData) ruleAdmissions(policy *nmdata.Policy, i int) (*admitt
 	ra := &nmd.admissions().policies[policy].rules[i]
 	src := ra.sources.fill(func(failed *map[string]map[string]struct{}) []string {
 		// CLOINK: user-acl — each side unions groups, users and the resource.
-		return nmd.admitSide(rule.Sources, rule.SourcesUsers, rule.SourceResource, policy.SourcePostureChecks, failed)
+		return nmd.admitSide(rule.Sources, rule.SourcesUsers, rule.SourceResource, nil, policy.SourcePostureChecks, failed)
 	})
 	dst := ra.destinations.fill(func(failed *map[string]map[string]struct{}) []string {
-		return nmd.admitSide(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, nil, failed)
+		// CLOINK: policy-network-dest — destination resources may list additional peer resources.
+		return nmd.admitSide(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, rule.DestinationResources, nil, failed)
 	})
 	return src, dst
 }
@@ -122,10 +123,12 @@ func (a *admittedPeers) fill(admit func(failed *map[string]map[string]struct{}) 
 	return a
 }
 
-func (nmd *NetworkMapData) admitSide(groups, users []string, resource nmdata.Resource, postureChecksIDs []string, failed *map[string]map[string]struct{}) []string {
+func (nmd *NetworkMapData) admitSide(groups, users []string, resource nmdata.Resource, extraResources []nmdata.Resource, postureChecksIDs []string, failed *map[string]map[string]struct{}) []string {
 	// CLOINK: user-acl — the three dimensions are a union on each side.
 	peerIDs := nmd.getPeersFromGroups(groups, users, postureChecksIDs, failed)
-	return nmd.appendPeerResource(peerIDs, resource, postureChecksIDs, failed)
+	peerIDs = nmd.appendPeerResource(peerIDs, resource, postureChecksIDs, failed)
+	// CLOINK: policy-network-dest — peer resources listed in DestinationResources union in too.
+	return nmd.appendPeerResources(peerIDs, extraResources, postureChecksIDs, failed)
 }
 
 // ruleFailures returns the posture failures of every enabled rule side. Every peer's
@@ -155,10 +158,18 @@ func (nmd *NetworkMapData) ruleFailures() map[string]map[string]struct{} {
 // sideAdmitsPeer reports whether the peer is an admitted member of a rule side,
 // resolving membership like getPeersFromGroups without walking the group members.
 // CLOINK: user-acl — a peer owned by a listed user is a member without a group.
-func (nmd *NetworkMapData) sideAdmitsPeer(groups, users []string, resource nmdata.Resource, postureChecksIDs []string, peerID string, peerGroups map[string]struct{}) bool {
+func (nmd *NetworkMapData) sideAdmitsPeer(groups, users []string, resource nmdata.Resource, extraResources []nmdata.Resource, postureChecksIDs []string, peerID string, peerGroups map[string]struct{}) bool {
 	member := false
 	if isPeerResource(resource) {
 		member = resource.ID == peerID
+	}
+	if !member {
+		for _, extra := range extraResources {
+			if isPeerResource(extra) && extra.ID == peerID {
+				member = true
+				break
+			}
+		}
 	}
 	groupMember := false
 	for _, gid := range groups {

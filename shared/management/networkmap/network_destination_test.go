@@ -247,3 +247,111 @@ func TestEnvelopeToNetworkMap_MixedLegacyAndNetworkDestinationPolicies(t *testin
 	assert.True(t, sawAccept, "the legacy allow rule must reach the routing peer")
 	assert.True(t, sawDrop, "the network-targeted drop rule must reach the routing peer")
 }
+
+// Peer-typed DestinationResources entries must union with destination groups
+// and users on the server admission path and on the client encode/decode/
+// Calculate path. CLOINK: policy-network-dest.
+func TestEnvelopeToNetworkMap_PeerDestinationResourcesUnionWithGroupsAndUsers(t *testing.T) {
+	sourceKey := randomWgKey(t)
+	peerDestKey := randomWgKey(t)
+	groupDestKey := randomWgKey(t)
+	userDestKey := randomWgKey(t)
+	outsiderKey := randomWgKey(t)
+
+	peer := func(id, key, userID string, host byte) *nmdata.Peer {
+		return &nmdata.Peer{
+			ID: id, Key: key, DNSLabel: id, UserID: userID,
+			IP:   netip.AddrFrom4([4]byte{100, 64, 0, host}),
+			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+		}
+	}
+
+	nmd := &networkmap.NetworkMapData{
+		Network: &nmdata.Network{
+			Identifier: "net-peer-dest",
+			Net:        net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)},
+			Serial:     1,
+		},
+		AccountSettings: &nmdata.AccountSettingsInfo{},
+		DNSSettings:     &nmdata.DNSSettings{},
+		Peers: map[string]*nmdata.Peer{
+			"peer-src":      peer("peer-src", sourceKey, "", 1),
+			"peer-dest":     peer("peer-dest", peerDestKey, "", 2),
+			"peer-group":    peer("peer-group", groupDestKey, "", 3),
+			"peer-user":     peer("peer-user", userDestKey, "user-u", 4),
+			"peer-outsider": peer("peer-outsider", outsiderKey, "", 5),
+		},
+		Groups: map[string]*nmdata.Group{
+			"g-src": {PublicID: "1", Name: "sources", Peers: []string{"peer-src"}},
+			"g-dst": {PublicID: "2", Name: "dests", Peers: []string{"peer-group"}},
+		},
+		Policies: []*nmdata.Policy{{
+			ID: "pol-peer-list", PublicID: "10", Enabled: true,
+			Rules: []*nmdata.PolicyRule{{
+				ID:                   "rule-peer-list",
+				Enabled:              true,
+				Action:               string(types.PolicyTrafficActionAccept),
+				Protocol:             string(types.PolicyRuleProtocolALL),
+				Sources:              []string{"g-src"},
+				Destinations:         []string{"g-dst"},
+				DestinationsUsers:    []string{"user-u"},
+				DestinationResources: []nmdata.Resource{{ID: "peer-dest", Type: string(types.ResourceTypePeer)}},
+			}},
+		}},
+		ValidatedPeers: map[string]struct{}{
+			"peer-src": {}, "peer-dest": {}, "peer-group": {}, "peer-user": {}, "peer-outsider": {},
+		},
+	}
+
+	sourceComponents := nmd.GetPeerNetworkMapComponents("peer-src", nmdata.CustomZone{})
+	// Legacy clients receive the server-computed map directly, without the
+	// envelope encoder clones; server-side Calculate must union the peer list too.
+	legacyNM := sourceComponents.Calculate(context.Background())
+	legacyPeers := make(map[string]struct{}, len(legacyNM.Peers))
+	for _, p := range legacyNM.Peers {
+		legacyPeers[p.ID] = struct{}{}
+	}
+	assert.Contains(t, legacyPeers, "peer-dest", "server-side Calculate must include peer resources in DestinationResources")
+	assert.Contains(t, legacyPeers, "peer-group", "server-side Calculate must include destination group peers")
+	assert.Contains(t, legacyPeers, "peer-user", "server-side Calculate must include destination user peers")
+	assert.NotContains(t, legacyPeers, "peer-outsider")
+
+	sourceResult := decodeForPeer(t, sourceComponents, sourceKey)
+	remote := make(map[string]struct{}, len(sourceResult.NetworkMap.RemotePeers))
+	for _, rp := range sourceResult.NetworkMap.RemotePeers {
+		remote[rp.WgPubKey] = struct{}{}
+	}
+	assert.Contains(t, remote, peerDestKey, "peer resource in DestinationResources must be reachable")
+	assert.Contains(t, remote, groupDestKey, "destination group peer must stay reachable")
+	assert.Contains(t, remote, userDestKey, "destination user peer must stay reachable")
+	assert.NotContains(t, remote, outsiderKey, "unrelated peer must stay unreachable")
+
+	policies := sourceResult.Components.Policies
+	require.Len(t, policies, 2, "wire must carry the original rule and the peer-pinned clone")
+	var sawOriginal, sawClone bool
+	for _, policy := range policies {
+		require.Len(t, policy.Rules, 1)
+		rule := policy.Rules[0]
+		if rule.DestinationResource.Type == string(types.ResourceTypePeer) {
+			assert.Equal(t, peerDestKey, rule.DestinationResource.ID)
+			assert.Empty(t, rule.Destinations, "peer clone must not repeat group destinations")
+			assert.Empty(t, rule.DestinationsUsers, "peer clone must not repeat user destinations")
+			sawClone = true
+			continue
+		}
+		if len(rule.Destinations) == 1 && len(rule.DestinationsUsers) == 1 {
+			sawOriginal = true
+		}
+	}
+	assert.True(t, sawOriginal, "original rule with group and user destinations must survive")
+	assert.True(t, sawClone, "peer-pinned clone must be emitted for DestinationResources")
+
+	// The peer destination's own map must see the source peer.
+	destComponents := nmd.GetPeerNetworkMapComponents("peer-dest", nmdata.CustomZone{})
+	destResult := decodeForPeer(t, destComponents, peerDestKey)
+	destRemote := make(map[string]struct{}, len(destResult.NetworkMap.RemotePeers))
+	for _, rp := range destResult.NetworkMap.RemotePeers {
+		destRemote[rp.WgPubKey] = struct{}{}
+	}
+	assert.Contains(t, destRemote, sourceKey, "destination peer must see the source peer")
+}

@@ -949,6 +949,12 @@ func ruleHasDestination(rule *PolicyRule, peerID, peerUserID string, peerGroupID
 	if rule.DestinationResource.Type == ResourceTypePeer && rule.DestinationResource.ID != "" && rule.DestinationResource.ID == peerID {
 		return true
 	}
+	// CLOINK: policy-network-dest — peer resources in DestinationResources also reach the peer.
+	for _, resource := range rule.DestinationResources {
+		if resource.Type == ResourceTypePeer && resource.ID != "" && resource.ID == peerID {
+			return true
+		}
+	}
 
 	for _, groupID := range rule.Destinations {
 		if _, ok := peerGroupIDs[groupID]; ok {
@@ -1060,7 +1066,7 @@ func (a *Account) ruleTargetsNetworkResource(rule *PolicyRule, resourceID, netwo
 		return true
 	}
 	for _, res := range rule.DestinationResources {
-		if res.ID == resourceID {
+		if res.Type != ResourceTypePeer && res.ID == resourceID {
 			return true
 		}
 	}
