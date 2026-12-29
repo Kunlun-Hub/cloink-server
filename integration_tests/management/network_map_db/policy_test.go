@@ -66,7 +66,7 @@ func TestGetPolicies(t *testing.T) {
 		 values('policy-5-rule-1','policy-5',true,'accept','netbird-vnc',true,'["group-one-resource-id"]','["group-two-resources-id"]',
 		        null,null,null,null,null,'user-9','c2Vzc2lvbi1wdWJrZXktMzItYnl0ZXMtZXhhY3RseSE=','Alice Example')`)
 
-	policies, policyToDestinationResourceIdx, policyToDestinationGroupIdx, err := conn(t, ctx).GetPolicies(ctx, "account-1")
+	policies, policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx, err := conn(t, ctx).GetPolicies(ctx, "account-1")
 	assert.NoError(t, err)
 
 	assert.Contains(t, policies, nmdata.Policy{
@@ -179,4 +179,5 @@ func TestGetPolicies(t *testing.T) {
 		"policy-1": {"domain-1": struct{}{}},
 		"policy-2": {"domain-3": struct{}{}},
 	})
+	assert.Empty(t, policyToDestinationNetworkIdx)
 }

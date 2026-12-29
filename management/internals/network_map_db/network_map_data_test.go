@@ -36,7 +36,7 @@ func TestBuildResourcePolicies_DisabledNetworkResource(t *testing.T) {
 	policyToDestinationGroupIdx := map[string]map[string]any{}
 
 	assert.Empty(t, buildResourcePolicies(
-		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx))
+		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx, map[string]map[string]any{}))
 }
 
 // disabled policy shouldn't be in the resulting map
@@ -57,7 +57,7 @@ func TestBuildResourcePolicies_DisabledPolicy(t *testing.T) {
 	policyToDestinationGroupIdx := map[string]map[string]any{}
 
 	assert.Empty(t, buildResourcePolicies(
-		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx))
+		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx, map[string]map[string]any{}))
 }
 
 // build ResourcePolicies via PolicyToDestinationResourceIdx only
@@ -89,7 +89,7 @@ func TestBuildResourcePolicies_ViaPolicyToDestinationResourceIdx(t *testing.T) {
 	policyToDestinationGroupIdx := map[string]map[string]any{}
 
 	resourceToPolicies := buildResourcePolicies(
-		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
+		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx, map[string]map[string]any{})
 
 	assert.Equal(t, map[string][]*nmdata.Policy{
 		"net-res-1": {
@@ -149,7 +149,7 @@ func TestBuildResourcePolicies_ViaPolicyToDestinationGroupIdx(t *testing.T) {
 	}
 
 	resourceToPolicies := buildResourcePolicies(
-		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
+		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx, map[string]map[string]any{})
 
 	assert.Equal(t, map[string][]*nmdata.Policy{
 		"net-res-1": {
@@ -166,6 +166,59 @@ func TestBuildResourcePolicies_ViaPolicyToDestinationGroupIdx(t *testing.T) {
 			{ID: "policy-3", Enabled: true},
 		},
 	}, resourceToPolicies)
+}
+
+// build ResourcePolicies via PolicyToDestinationNetworkIdx: a network target covers
+// every enabled resource in the network, including resources added later, and unions
+// with explicit resource/group targets. CLOINK: policy-network-dest.
+func TestBuildResourcePolicies_ViaPolicyToDestinationNetworkIdx(t *testing.T) {
+	networkResources := []nmdata.NetworkResource{
+		{ID: "res-a", NetworkID: "net-1", Enabled: true},
+		{ID: "res-b", NetworkID: "net-1", Enabled: true},
+		{ID: "res-c", NetworkID: "net-2", Enabled: true},
+		{ID: "res-new", NetworkID: "net-1", Enabled: true},
+		{ID: "res-disabled", NetworkID: "net-1", Enabled: false},
+	}
+	policies := []nmdata.Policy{
+		{ID: "policy-net", Enabled: true},
+		{ID: "policy-multi", Enabled: true},
+		{ID: "policy-group", Enabled: true},
+		{ID: "policy-off", Enabled: false},
+	}
+	resourceToGroupIdx := map[string]map[string]any{
+		"res-a": {"group-1": struct{}{}},
+	}
+	policyToDestinationResourceIdx := map[string]map[string]any{
+		"policy-multi": {"res-c": struct{}{}},
+		"policy-off":   {"res-a": struct{}{}},
+	}
+	policyToDestinationGroupIdx := map[string]map[string]any{
+		"policy-group": {"group-1": struct{}{}},
+	}
+	policyToDestinationNetworkIdx := map[string]map[string]any{
+		"policy-net":   {"net-1": struct{}{}},
+		"policy-multi": {"net-2": struct{}{}},
+		"policy-off":   {"net-1": struct{}{}},
+	}
+
+	resourceToPolicies := buildResourcePolicies(networkResources, policies, resourceToGroupIdx,
+		policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx)
+
+	assert.Equal(t, map[string][]*nmdata.Policy{
+		"res-a": {
+			{ID: "policy-net", Enabled: true},
+			{ID: "policy-group", Enabled: true},
+		},
+		"res-b": {
+			{ID: "policy-net", Enabled: true},
+		},
+		"res-c": {
+			{ID: "policy-multi", Enabled: true},
+		},
+		"res-new": {
+			{ID: "policy-net", Enabled: true},
+		},
+	}, resourceToPolicies, "network targets expand over enabled resources and union with resource/group targets")
 }
 
 type fakeNmdataStore struct {
@@ -206,8 +259,8 @@ func (c *fakeNmdataConn) GetGroups(context.Context, string) ([]nmdata.Group, map
 	return nil, nil, nil
 }
 func (c *fakeNmdataConn) GetDomains(context.Context, string) ([]Domain, error) { return nil, nil }
-func (c *fakeNmdataConn) GetPolicies(context.Context, string) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, error) {
-	return nil, nil, nil, nil
+func (c *fakeNmdataConn) GetPolicies(context.Context, string) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, map[string]map[string]any, error) {
+	return nil, nil, nil, nil, nil
 }
 func (c *fakeNmdataConn) GetRoutes(context.Context, string) ([]nmdata.Route, error) { return nil, nil }
 func (c *fakeNmdataConn) GetNameServerGroups(context.Context, string) ([]nmdata.NameServerGroup, error) {

@@ -1,6 +1,8 @@
 package types
 
 import (
+	"slices"
+
 	"github.com/netbirdio/netbird/management/server/util"
 )
 
@@ -39,6 +41,13 @@ type PolicyRule struct {
 
 	// DestinationResource policy destination resource that the rule is applied to
 	DestinationResource Resource `gorm:"serializer:json"`
+
+	// CLOINK: policy-network-dest — destination network IDs; every enabled resource
+	// in these networks is targeted by the rule.
+	DestinationNetworks []string `gorm:"serializer:json"`
+
+	// CLOINK: policy-network-dest — destination network resources (multi-select).
+	DestinationResources []Resource `gorm:"serializer:json"`
 
 	// Sources policy source groups
 	Sources []string `gorm:"serializer:json"`
@@ -82,32 +91,63 @@ type PolicyRule struct {
 	SessionDisplayName string
 }
 
+// TargetsNetwork reports whether the rule selects networkID as a destination
+// network target. CLOINK: policy-network-dest.
+func (pm *PolicyRule) TargetsNetwork(networkID string) bool {
+	if pm == nil || networkID == "" {
+		return false
+	}
+	return slices.Contains(pm.DestinationNetworks, networkID)
+}
+
+// TargetsResource reports whether the rule explicitly targets resourceID through
+// DestinationResource or DestinationResources. Peer-typed resources are excluded.
+// CLOINK: policy-network-dest.
+func (pm *PolicyRule) TargetsResource(resourceID string) bool {
+	if pm == nil || resourceID == "" {
+		return false
+	}
+	if pm.DestinationResource.Type != ResourceTypePeer && pm.DestinationResource.ID == resourceID {
+		return true
+	}
+	for _, resource := range pm.DestinationResources {
+		if resource.Type != ResourceTypePeer && resource.ID == resourceID {
+			return true
+		}
+	}
+	return false
+}
+
 // Copy returns a copy of a policy rule
 func (pm *PolicyRule) Copy() *PolicyRule {
 	rule := &PolicyRule{
-		ID:                  pm.ID,
-		PolicyID:            pm.PolicyID,
-		Name:                pm.Name,
-		Description:         pm.Description,
-		Enabled:             pm.Enabled,
-		Action:              pm.Action,
-		Destinations:        make([]string, len(pm.Destinations)),
-		DestinationsUsers:   make([]string, len(pm.DestinationsUsers)),
-		DestinationResource: pm.DestinationResource,
-		Sources:             make([]string, len(pm.Sources)),
-		SourcesUsers:        make([]string, len(pm.SourcesUsers)),
-		SourceResource:      pm.SourceResource,
-		Bidirectional:       pm.Bidirectional,
-		Protocol:            pm.Protocol,
-		Ports:               make([]string, len(pm.Ports)),
-		PortRanges:          make([]RulePortRange, len(pm.PortRanges)),
-		AuthorizedGroups:    make(map[string][]string, len(pm.AuthorizedGroups)),
-		AuthorizedUser:      pm.AuthorizedUser,
-		SessionPubKey:       pm.SessionPubKey,
-		SessionDisplayName:  pm.SessionDisplayName,
+		ID:                   pm.ID,
+		PolicyID:             pm.PolicyID,
+		Name:                 pm.Name,
+		Description:          pm.Description,
+		Enabled:              pm.Enabled,
+		Action:               pm.Action,
+		Destinations:         make([]string, len(pm.Destinations)),
+		DestinationsUsers:    make([]string, len(pm.DestinationsUsers)),
+		DestinationResource:  pm.DestinationResource,
+		DestinationNetworks:  make([]string, len(pm.DestinationNetworks)),
+		DestinationResources: make([]Resource, len(pm.DestinationResources)),
+		Sources:              make([]string, len(pm.Sources)),
+		SourcesUsers:         make([]string, len(pm.SourcesUsers)),
+		SourceResource:       pm.SourceResource,
+		Bidirectional:        pm.Bidirectional,
+		Protocol:             pm.Protocol,
+		Ports:                make([]string, len(pm.Ports)),
+		PortRanges:           make([]RulePortRange, len(pm.PortRanges)),
+		AuthorizedGroups:     make(map[string][]string, len(pm.AuthorizedGroups)),
+		AuthorizedUser:       pm.AuthorizedUser,
+		SessionPubKey:        pm.SessionPubKey,
+		SessionDisplayName:   pm.SessionDisplayName,
 	}
 	copy(rule.Destinations, pm.Destinations)
-	copy(rule.DestinationsUsers, pm.DestinationsUsers) // CLOINK: user-acl — copy user-scoped sides.
+	copy(rule.DestinationsUsers, pm.DestinationsUsers)       // CLOINK: user-acl — copy user-scoped sides.
+	copy(rule.DestinationNetworks, pm.DestinationNetworks)   // CLOINK: policy-network-dest
+	copy(rule.DestinationResources, pm.DestinationResources) // CLOINK: policy-network-dest
 	copy(rule.Sources, pm.Sources)
 	copy(rule.SourcesUsers, pm.SourcesUsers) // CLOINK: user-acl — copy user-scoped sides.
 	copy(rule.Ports, pm.Ports)
@@ -145,6 +185,8 @@ func (pm *PolicyRule) Equal(other *PolicyRule) bool {
 		util.ElementsMatch(pm.SourcesUsers, other.SourcesUsers) &&
 		util.ElementsMatch(pm.Destinations, other.Destinations) &&
 		util.ElementsMatch(pm.DestinationsUsers, other.DestinationsUsers) &&
+		util.ElementsMatch(pm.DestinationNetworks, other.DestinationNetworks) && // CLOINK: policy-network-dest
+		util.ElementsMatch(pm.DestinationResources, other.DestinationResources) && // CLOINK: policy-network-dest
 		util.ElementsMatch(pm.Ports, other.Ports) &&
 		util.ElementsMatch(pm.PortRanges, other.PortRanges) &&
 		authorizedGroupsEqual(pm.AuthorizedGroups, other.AuthorizedGroups)

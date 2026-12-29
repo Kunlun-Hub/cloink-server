@@ -266,6 +266,19 @@ func twinResource(r Resource) nmdata.Resource {
 	return nmdata.Resource{ID: r.ID, Type: string(r.Type)}
 }
 
+// twinResources converts a slice of API resources to their slim twins.
+// CLOINK: policy-network-dest.
+func twinResources(resources []Resource) []nmdata.Resource {
+	if len(resources) == 0 {
+		return nil
+	}
+	out := make([]nmdata.Resource, len(resources))
+	for i, r := range resources {
+		out[i] = twinResource(r)
+	}
+	return out
+}
+
 func twinPolicy(p *Policy) *nmdata.Policy {
 	if p == nil {
 		return nil
@@ -308,12 +321,15 @@ func twinRule(r *PolicyRule) *nmdata.PolicyRule {
 		DestinationsUsers:   r.DestinationsUsers,
 		SourceResource:      twinResource(r.SourceResource),
 		DestinationResource: twinResource(r.DestinationResource),
-		Ports:               r.Ports,
-		PortRanges:          portRanges,
-		AuthorizedGroups:    r.AuthorizedGroups,
-		AuthorizedUser:      r.AuthorizedUser,
-		SessionPubKey:       r.SessionPubKey,
-		SessionDisplayName:  r.SessionDisplayName,
+		// CLOINK: policy-network-dest — carry the destination target lists into the twin.
+		DestinationNetworks:  r.DestinationNetworks,
+		DestinationResources: twinResources(r.DestinationResources),
+		Ports:                r.Ports,
+		PortRanges:           portRanges,
+		AuthorizedGroups:     r.AuthorizedGroups,
+		AuthorizedUser:       r.AuthorizedUser,
+		SessionPubKey:        r.SessionPubKey,
+		SessionDisplayName:   r.SessionDisplayName,
 	}
 }
 

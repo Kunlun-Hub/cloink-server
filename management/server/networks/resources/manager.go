@@ -388,6 +388,9 @@ func (m *managerImpl) DeleteResource(ctx context.Context, accountID, userID, net
 		if err != nil {
 			return fmt.Errorf("failed to get network resource: %w", err)
 		}
+		if err = validateResourceDeleteReferences(ctx, transaction, accountID, resourceID); err != nil {
+			return err
+		}
 		oldGroups, err := m.groupsManager.GetResourceGroupsInTransaction(ctx, transaction, store.LockingStrengthNone, accountID, resourceID)
 		if err != nil {
 			return fmt.Errorf("failed to get resource groups: %w", err)
@@ -467,6 +470,27 @@ func (m *managerImpl) DeleteResourceInTransaction(ctx context.Context, transacti
 	})
 
 	return resource, eventsToStore, nil
+}
+
+// validateResourceDeleteReferences refuses to delete a network resource that a
+// policy targets via DestinationResource or DestinationResources.
+// CLOINK: policy-network-dest.
+func validateResourceDeleteReferences(ctx context.Context, transaction store.Store, accountID, resourceID string) error {
+	policies, err := transaction.GetAccountPolicies(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return fmt.Errorf("failed to get policies: %w", err)
+	}
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule != nil && rule.TargetsResource(resourceID) {
+				return status.Errorf(status.PreconditionFailed, "resource %s is in use by policy %s", resourceID, policy.Name)
+			}
+		}
+	}
+	return nil
 }
 
 func NewManagerMock() Manager {

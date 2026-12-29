@@ -1783,6 +1783,18 @@ components:
             destinationResource:
               description: Policy rule destination resource that the rule is applied to
               $ref: '#/components/schemas/Resource'
+            # CLOINK: policy-network-dest — destination network IDs and multiple destination resources.
+            destination_networks:
+              description: Policy rule destination network IDs. Every enabled resource in the selected networks is targeted dynamically.
+              type: array
+              items:
+                type: string
+                example: "ch8i4ug6lnn4g9h7v7m0"
+            destination_resources:
+              description: Policy rule destination resources (multi-select).
+              type: array
+              items:
+                $ref: '#/components/schemas/Resource'
 
     PolicyRuleCreate:
       allOf:
@@ -1821,6 +1833,18 @@ components:
             destinationResource:
               description: Policy rule destination resource that the rule is applied to
               $ref: '#/components/schemas/Resource'
+            # CLOINK: policy-network-dest — destination network IDs and multiple destination resources.
+            destination_networks:
+              description: Policy rule destination network IDs. Every enabled resource in the selected networks is targeted dynamically.
+              type: array
+              items:
+                type: string
+                example: "ch8i4ug6lnn4g9h7v7m0"
+            destination_resources:
+              description: Policy rule destination resources (multi-select).
+              type: array
+              items:
+                $ref: '#/components/schemas/Resource'
     PolicyRule:
       allOf:
         - $ref: '#/components/schemas/PolicyRuleMinimum'
@@ -1858,6 +1882,18 @@ components:
             destinationResource:
               description: Policy rule destination resource that the rule is applied to
               $ref: '#/components/schemas/Resource'
+            # CLOINK: policy-network-dest — destination network IDs and multiple destination resources.
+            destination_networks:
+              description: Policy rule destination network IDs. Every enabled resource in the selected networks is targeted dynamically.
+              type: array
+              items:
+                type: string
+                example: "ch8i4ug6lnn4g9h7v7m0"
+            destination_resources:
+              description: Policy rule destination resources (multi-select).
+              type: array
+              items:
+                $ref: '#/components/schemas/Resource'
     PolicyMinimum:
       type: object
       properties:

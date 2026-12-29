@@ -18,17 +18,18 @@ func (s *SqlStore) getPolicyRules(ctx context.Context, policyIDs []string) ([]*t
 		return nil, nil
 	}
 	// CLOINK: user-acl — select the user-scoped side columns too.
-	const query = `SELECT id, policy_id, name, description, enabled, action, destinations, destination_resource, sources, source_resource, sources_users, destinations_users, bidirectional, protocol, ports, port_ranges, authorized_groups, authorized_user, session_pub_key, session_display_name FROM policy_rules WHERE policy_id = ANY($1)`
+	// CLOINK: policy-network-dest — select the destination network/resource lists.
+	const query = `SELECT id, policy_id, name, description, enabled, action, destinations, destination_resource, destination_networks, destination_resources, sources, source_resource, sources_users, destinations_users, bidirectional, protocol, ports, port_ranges, authorized_groups, authorized_user, session_pub_key, session_display_name FROM policy_rules WHERE policy_id = ANY($1)`
 	rows, err := s.pgxPool().Query(ctx, query, policyIDs)
 	if err != nil {
 		return nil, err
 	}
 	rules, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (*types.PolicyRule, error) {
 		var r types.PolicyRule
-		var dest, destRes, sources, sourceRes, sourcesUsers, destinationsUsers, ports, portRanges, authorizedGroups []byte
+		var dest, destRes, destNets, destResources, sources, sourceRes, sourcesUsers, destinationsUsers, ports, portRanges, authorizedGroups []byte
 		var enabled, bidirectional sql.NullBool
 		var authorizedUser, sessionPubKey, sessionDisplayName sql.NullString
-		err := row.Scan(&r.ID, &r.PolicyID, &r.Name, &r.Description, &enabled, &r.Action, &dest, &destRes, &sources, &sourceRes, &sourcesUsers, &destinationsUsers, &bidirectional, &r.Protocol, &ports, &portRanges, &authorizedGroups, &authorizedUser, &sessionPubKey, &sessionDisplayName)
+		err := row.Scan(&r.ID, &r.PolicyID, &r.Name, &r.Description, &enabled, &r.Action, &dest, &destRes, &destNets, &destResources, &sources, &sourceRes, &sourcesUsers, &destinationsUsers, &bidirectional, &r.Protocol, &ports, &portRanges, &authorizedGroups, &authorizedUser, &sessionPubKey, &sessionDisplayName)
 		if err == nil {
 			if enabled.Valid {
 				r.Enabled = enabled.Bool
@@ -41,6 +42,13 @@ func (s *SqlStore) getPolicyRules(ctx context.Context, policyIDs []string) ([]*t
 			}
 			if destRes != nil {
 				_ = json.Unmarshal(destRes, &r.DestinationResource)
+			}
+			// CLOINK: policy-network-dest — decode the destination target lists.
+			if destNets != nil {
+				_ = json.Unmarshal(destNets, &r.DestinationNetworks)
+			}
+			if destResources != nil {
+				_ = json.Unmarshal(destResources, &r.DestinationResources)
 			}
 			if sources != nil {
 				_ = json.Unmarshal(sources, &r.Sources)
@@ -93,7 +101,7 @@ func (s *SqlStore) GetPolicyRulesByResourceID(ctx context.Context, lockStrength 
 	accountPolicyIDs := s.db.Model(&types.Policy{}).Select("id").Where(accountIDCondition, accountID)
 	result := tx.
 		Where("policy_id IN (?)", accountPolicyIDs).
-		Where("(source_resource LIKE ? OR destination_resource LIKE ?)", resourceIDPattern, resourceIDPattern).
+		Where("(source_resource LIKE ? OR destination_resource LIKE ? OR destination_resources LIKE ?)", resourceIDPattern, resourceIDPattern, resourceIDPattern).
 		Find(&policyRules)
 
 	if result.Error != nil {

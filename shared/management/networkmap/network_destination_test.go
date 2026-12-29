@@ -1,0 +1,249 @@
+package networkmap_test
+
+import (
+	"context"
+	"net"
+	"net/netip"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	goproto "google.golang.org/protobuf/proto"
+
+	mgmtgrpc "github.com/netbirdio/netbird/management/internals/shared/grpc"
+	"github.com/netbirdio/netbird/shared/management/networkmap"
+	"github.com/netbirdio/netbird/shared/management/networkmap/nmdata"
+	"github.com/netbirdio/netbird/shared/management/proto"
+	"github.com/netbirdio/netbird/shared/management/types"
+)
+
+const destinationResourceCIDR = "10.200.0.0/24"
+
+type networkDestinationFixture struct {
+	components *types.NetworkMapComponents
+	policy     *nmdata.Policy
+	sourceKey  string
+	routerKey  string
+	otherKey   string
+}
+
+// buildNetworkDestinationFixture builds a routed network resource and a
+// policy whose destination is the whole network (DestinationNetworks) with no
+// DestinationResource or Destinations set, mirroring the server's internal
+// model. The policy is attached only through ResourcePoliciesMap.
+func buildNetworkDestinationFixture(t *testing.T) networkDestinationFixture {
+	t.Helper()
+
+	sourceKey := randomWgKey(t)
+	routerKey := randomWgKey(t)
+	otherKey := randomWgKey(t)
+
+	peers := map[string]*nmdata.Peer{
+		"peer-S": {
+			ID: "peer-S", Key: sourceKey, DNSLabel: "source",
+			IP:   netip.AddrFrom4([4]byte{100, 64, 0, 2}),
+			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+		},
+		"peer-R": {
+			ID: "peer-R", Key: routerKey, DNSLabel: "router",
+			IP:   netip.AddrFrom4([4]byte{100, 64, 0, 1}),
+			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+		},
+		"peer-O": {
+			ID: "peer-O", Key: otherKey, DNSLabel: "other",
+			IP:   netip.AddrFrom4([4]byte{100, 64, 0, 3}),
+			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+		},
+	}
+
+	networkPolicy := &nmdata.Policy{
+		ID: "pol-net", PublicID: "10", Enabled: true,
+		Rules: []*nmdata.PolicyRule{{
+			ID:                  "rule-net",
+			Enabled:             true,
+			Action:              string(types.PolicyTrafficActionAccept),
+			Protocol:            string(types.PolicyRuleProtocolALL),
+			Sources:             []string{"g-src"},
+			DestinationNetworks: []string{"netid-1"},
+		}},
+	}
+
+	c := &types.NetworkMapComponents{
+		PeerID: "peer-S",
+		Network: &nmdata.Network{
+			Identifier: "net-dest",
+			Net:        net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)},
+			Serial:     1,
+		},
+		AccountSettings: &nmdata.AccountSettingsInfo{},
+		DNSSettings:     &nmdata.DNSSettings{},
+		Peers:           peers,
+		Groups: map[string]*nmdata.Group{
+			"g-src":     {PublicID: "1", Name: "sources", Peers: []string{"peer-S"}},
+			"g-routers": {PublicID: "2", Name: "routers", Peers: []string{"peer-R"}},
+		},
+		NetworkResources: []*nmdata.NetworkResource{{
+			ID: "res-1", NetworkID: "netid-1", PublicID: "100", Name: "res1",
+			Type: "subnet", Prefix: netip.MustParsePrefix(destinationResourceCIDR), Enabled: true,
+		}},
+		RoutersMap: map[string]map[string]*nmdata.NetworkRouter{
+			"netid-1": {"peer-R": {
+				PublicID: "200", PeerGroups: []string{"g-routers"}, Metric: 9999, Enabled: true,
+			}},
+		},
+		ResourcePoliciesMap: map[string][]*nmdata.Policy{
+			"res-1": {networkPolicy},
+		},
+		NetworkXIDToPublicID: map[string]string{"netid-1": "1"},
+	}
+
+	return networkDestinationFixture{
+		components: c,
+		policy:     networkPolicy,
+		sourceKey:  sourceKey,
+		routerKey:  routerKey,
+		otherKey:   otherKey,
+	}
+}
+
+func decodeForPeer(t *testing.T, c *types.NetworkMapComponents, peerKey string) *networkmap.EnvelopeResult {
+	t.Helper()
+	envelope := mgmtgrpc.EncodeNetworkMapEnvelope(mgmtgrpc.ComponentsEnvelopeInput{
+		Components: c,
+		DNSDomain:  "netbird.cloud",
+	})
+	wire, err := goproto.Marshal(envelope)
+	require.NoError(t, err, "marshal envelope")
+	var decoded proto.NetworkMapEnvelope
+	require.NoError(t, goproto.Unmarshal(wire, &decoded), "unmarshal envelope")
+	result, err := networkmap.EnvelopeToNetworkMap(context.Background(), &decoded, peerKey, "netbird.cloud", false)
+	require.NoError(t, err, "EnvelopeToNetworkMap")
+	require.NotNil(t, result)
+	return result
+}
+
+func hasRouteTo(nm *proto.NetworkMap, cidr string) bool {
+	for _, r := range nm.Routes {
+		if r.Network == cidr {
+			return true
+		}
+	}
+	return false
+}
+
+// A network-targeted policy with empty DestinationResource/Destinations must
+// reach the source peer's route via ResourcePoliciesMap on the old-client
+// encode/decode/Calculate path, and must not authorize an unrelated peer.
+// CLOINK: policy-network-dest.
+func TestEnvelopeToNetworkMap_NetworkDestinationAllowsResourceRoute(t *testing.T) {
+	fixture := buildNetworkDestinationFixture(t)
+
+	sourceResult := decodeForPeer(t, fixture.components, fixture.sourceKey)
+	require.True(t, hasRouteTo(sourceResult.NetworkMap, destinationResourceCIDR),
+		"source peer must receive the route for a network-targeted resource")
+	require.Contains(t, sourceResult.Components.ResourcePoliciesMap, "100")
+	policies := sourceResult.Components.ResourcePoliciesMap["100"]
+	require.Len(t, policies, 1)
+	assert.Equal(t, []string{"1"}, policies[0].Rules[0].Sources, "source group ids are wire public ids")
+	assert.Equal(t, "100", policies[0].Rules[0].DestinationResource.ID,
+		"the wire clone must pin the rule to the covered resource for old clients")
+
+	outsiderResult := decodeForPeer(t, fixture.components, fixture.otherKey)
+	assert.False(t, hasRouteTo(outsiderResult.NetworkMap, destinationResourceCIDR),
+		"an unrelated peer must not receive the resource route")
+
+	// The same components with no policy attached must not authorize the source.
+	unpolicied := buildNetworkDestinationFixture(t)
+	unpolicied.components.ResourcePoliciesMap = nil
+	noPolicyResult := decodeForPeer(t, unpolicied.components, unpolicied.sourceKey)
+	assert.False(t, hasRouteTo(noPolicyResult.NetworkMap, destinationResourceCIDR),
+		"without a policy the network resource must not be routed")
+
+	// A disabled resource is never exposed to the wire, even with a policy.
+	disabled := buildNetworkDestinationFixture(t)
+	disabled.components.NetworkResources[0].Enabled = false
+	disabledResult := decodeForPeer(t, disabled.components, disabled.sourceKey)
+	assert.False(t, hasRouteTo(disabledResult.NetworkMap, destinationResourceCIDR),
+		"a disabled resource must not be routed")
+}
+
+// A DestinationResources (multi-select) policy must reach the resource through
+// the same wire clone path. CLOINK: policy-network-dest.
+func TestEnvelopeToNetworkMap_DestinationResourcesAllowsResourceRoute(t *testing.T) {
+	fixture := buildNetworkDestinationFixture(t)
+	fixture.policy.Rules[0].DestinationNetworks = nil
+	fixture.policy.Rules[0].DestinationResources = []nmdata.Resource{{ID: "res-1", Type: "subnet"}}
+
+	result := decodeForPeer(t, fixture.components, fixture.sourceKey)
+	require.True(t, hasRouteTo(result.NetworkMap, destinationResourceCIDR),
+		"a DestinationResources target must reach the source route through ResourcePoliciesMap")
+	require.Contains(t, result.Components.ResourcePoliciesMap, "100")
+	assert.Len(t, result.Components.ResourcePoliciesMap["100"], 1)
+}
+
+// CLOINK user-acl SourcesUsers combined with a network destination must still
+// authorize the peers owned by the listed users.
+func TestEnvelopeToNetworkMap_NetworkDestinationWithSourceUsers(t *testing.T) {
+	fixture := buildNetworkDestinationFixture(t)
+	fixture.components.Peers["peer-S"].UserID = "user-src"
+	fixture.policy.Rules[0].Sources = nil
+	fixture.policy.Rules[0].SourcesUsers = []string{"user-src"}
+
+	result := decodeForPeer(t, fixture.components, fixture.sourceKey)
+	require.True(t, hasRouteTo(result.NetworkMap, destinationResourceCIDR),
+		"the peer owned by a selected source user must receive the route")
+}
+
+// When a resource is targeted by both a legacy DestinationResource policy and
+// a network-targeted policy (with empty DestinationResource internally), old
+// clients used to rebuild ResourcePoliciesMap from policy rules and drop the
+// network policy. The encoder pins a clone per covered resource so both stay
+// in the map and the DROP rule remains enforced. CLOINK: policy-network-dest.
+func TestEnvelopeToNetworkMap_MixedLegacyAndNetworkDestinationPolicies(t *testing.T) {
+	fixture := buildNetworkDestinationFixture(t)
+
+	legacyPolicy := &nmdata.Policy{
+		ID: "pol-legacy", PublicID: "20", Enabled: true,
+		Rules: []*nmdata.PolicyRule{{
+			ID:                  "rule-legacy",
+			Enabled:             true,
+			Action:              string(types.PolicyTrafficActionAccept),
+			Protocol:            string(types.PolicyRuleProtocolALL),
+			Sources:             []string{"g-src"},
+			DestinationResource: nmdata.Resource{ID: "res-1", Type: "subnet"},
+		}},
+	}
+	networkDropPolicy := fixture.policy
+	networkDropPolicy.Rules[0].Action = string(types.PolicyTrafficActionDrop)
+
+	fixture.components.Policies = []*nmdata.Policy{legacyPolicy}
+	fixture.components.ResourcePoliciesMap = map[string][]*nmdata.Policy{
+		"res-1": {legacyPolicy, networkDropPolicy},
+	}
+
+	sourceResult := decodeForPeer(t, fixture.components, fixture.sourceKey)
+	require.True(t, hasRouteTo(sourceResult.NetworkMap, destinationResourceCIDR),
+		"the allow route must still exist")
+
+	routerResult := decodeForPeer(t, fixture.components, fixture.routerKey)
+	policies := routerResult.Components.ResourcePoliciesMap["100"]
+	require.Len(t, policies, 2, "legacy and network-targeted policies must both remain on the resource")
+	actions := map[string]bool{}
+	for _, policy := range policies {
+		actions[policy.Rules[0].Action] = true
+	}
+	assert.True(t, actions[string(types.PolicyTrafficActionAccept)], "legacy ALLOW policy must remain")
+	assert.True(t, actions[string(types.PolicyTrafficActionDrop)], "network-targeted DROP policy must remain")
+
+	var sawDrop, sawAccept bool
+	for _, rule := range routerResult.NetworkMap.RoutesFirewallRules {
+		switch rule.Action {
+		case proto.RuleAction_DROP:
+			sawDrop = true
+		case proto.RuleAction_ACCEPT:
+			sawAccept = true
+		}
+	}
+	assert.True(t, sawAccept, "the legacy allow rule must reach the routing peer")
+	assert.True(t, sawDrop, "the network-targeted drop rule must reach the routing peer")
+}
