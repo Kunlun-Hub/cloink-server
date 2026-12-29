@@ -240,14 +240,13 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 	return existingPolicy, nil
 }
 
-// validateRuleDestinationCombination rejects mixing network or non-peer resource
-// destinations with destination groups or destination users. Peer-typed
-// DestinationResource keeps its legacy ability to union with groups and users.
+// validateRuleDestinationCombination rejects mixing the new network/resource list
+// destinations with destination groups or destination users. The legacy
+// DestinationResource field keeps its existing API-level exclusivity behavior.
 // CLOINK: policy-network-dest.
 func validateRuleDestinationCombination(rule *types.PolicyRule) error {
-	hasNonPeerResource := len(rule.DestinationNetworks) > 0 || len(rule.DestinationResources) > 0 ||
-		(rule.DestinationResource.ID != "" && rule.DestinationResource.Type != types.ResourceTypePeer)
-	if hasNonPeerResource && (len(rule.Destinations) > 0 || len(rule.DestinationsUsers) > 0) {
+	hasResourceListTarget := len(rule.DestinationNetworks) > 0 || len(rule.DestinationResources) > 0
+	if hasResourceListTarget && (len(rule.Destinations) > 0 || len(rule.DestinationsUsers) > 0) {
 		return status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource or destination network")
 	}
 	return nil
