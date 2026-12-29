@@ -147,11 +147,11 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			ruleID = *rule.Id
 		}
 
-		hasSources := rule.Sources != nil
+		hasSources := rule.Sources != nil && len(*rule.Sources) > 0
 		hasSourceResource := rule.SourceResource != nil
 		hasSourcesUsers := rule.SourcesUsers != nil && len(*rule.SourcesUsers) > 0
 
-		hasDestinations := rule.Destinations != nil
+		hasDestinations := rule.Destinations != nil && len(*rule.Destinations) > 0
 		hasDestinationResource := rule.DestinationResource != nil
 		hasDestinationNetworks := rule.DestinationNetworks != nil && len(*rule.DestinationNetworks) > 0
 		hasDestinationResources := rule.DestinationResources != nil && len(*rule.DestinationResources) > 0

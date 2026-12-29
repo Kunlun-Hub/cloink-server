@@ -820,3 +820,77 @@ func TestPoliciesWritePolicy_MixedPeerAndNonPeerDestinationResourcesWithGroupsRe
 
 	assert.Equal(t, http.StatusUnprocessableEntity, recorder.Code)
 }
+
+func TestPoliciesWritePolicy_EmptyDestinationGroupsListDoesNotConflictWithResourceTargets(t *testing.T) {
+	tests := []struct {
+		name       string
+		ruleBody   string
+		assertions func(*testing.T, api.PolicyRule)
+	}{
+		{
+			name: "network target with empty destinations list",
+			ruleBody: `"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],
+				"destinations":[],
+				"destination_networks":["net-1"]`,
+			assertions: func(t *testing.T, rule api.PolicyRule) {
+				require.NotNil(t, rule.DestinationNetworks)
+				assert.Equal(t, []string{"net-1"}, *rule.DestinationNetworks)
+			},
+		},
+		{
+			name: "resource list target with empty destinations list",
+			ruleBody: `"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],
+				"destinations":[],
+				"destination_resources":[{"id":"res-1","type":"host"}]`,
+			assertions: func(t *testing.T, rule api.PolicyRule) {
+				require.NotNil(t, rule.DestinationResources)
+				assert.Equal(t, []api.Resource{{Id: "res-1", Type: api.ResourceTypeHost}}, *rule.DestinationResources)
+			},
+		},
+		{
+			name: "legacy non-peer destination resource with empty destinations list",
+			ruleBody: `"Name":"r","Protocol":"all","Action":"accept","Sources":["F"],
+				"destinations":[],
+				"destinationResource":{"id":"res-1","type":"host"}`,
+			assertions: func(t *testing.T, rule api.PolicyRule) {
+				require.NotNil(t, rule.DestinationResource)
+				assert.Equal(t, &api.Resource{Id: "res-1", Type: api.ResourceTypeHost}, rule.DestinationResource)
+			},
+		},
+		{
+			name: "empty sources list with source users and network target",
+			ruleBody: `"Name":"r","Protocol":"all","Action":"accept",
+				"sources":[],
+				"sources_users":["user-1"],
+				"destination_networks":["net-1"]`,
+			assertions: func(t *testing.T, rule api.PolicyRule) {
+				require.NotNil(t, rule.DestinationNetworks)
+				assert.Equal(t, []string{"net-1"}, *rule.DestinationNetworks)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := initPoliciesTestData()
+			body := `{"Name":"Empty list target","Rules":[{` + tt.ruleBody + `}]}`
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/api/policies", bytes.NewBufferString(body))
+			req = nbcontext.SetUserAuthInRequest(req, auth.UserAuth{
+				UserId:    "test_user",
+				Domain:    "hotmail.com",
+				AccountId: "test_id",
+			})
+
+			router := mux.NewRouter()
+			router.HandleFunc("/api/policies", p.createPolicy).Methods("POST")
+			router.ServeHTTP(recorder, req)
+
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			var policy api.Policy
+			require.NoError(t, json.NewDecoder(recorder.Body).Decode(&policy))
+			require.Len(t, policy.Rules, 1)
+			tt.assertions(t, policy.Rules[0])
+		})
+	}
+}

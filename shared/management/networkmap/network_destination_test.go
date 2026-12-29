@@ -2,6 +2,7 @@ package networkmap_test
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"net/netip"
 	"testing"
@@ -354,4 +355,112 @@ func TestEnvelopeToNetworkMap_PeerDestinationResourcesUnionWithGroupsAndUsers(t 
 		destRemote[rp.WgPubKey] = struct{}{}
 	}
 	assert.Contains(t, destRemote, sourceKey, "destination peer must see the source peer")
+}
+
+// Two enabled rules in the same policy may both target the same peer through
+// DestinationResources with different sources, ports, or actions. Each rule must
+// get its own wire clone with a unique id, and the envelope result must match the
+// in-memory components Calculate over the full rule set. CLOINK: policy-network-dest.
+func TestEnvelopeToNetworkMap_PeerDestinationResourcesPerRuleClones(t *testing.T) {
+	source1Key := randomWgKey(t)
+	source2Key := randomWgKey(t)
+	peerKey := randomWgKey(t)
+
+	peer := func(id, key string, host byte) *nmdata.Peer {
+		return &nmdata.Peer{
+			ID: id, Key: key, DNSLabel: id,
+			IP:   netip.AddrFrom4([4]byte{100, 64, 0, host}),
+			Meta: nmdata.PeerSystemMeta{WtVersion: "0.40.0"},
+		}
+	}
+
+	nmd := &networkmap.NetworkMapData{
+		Network: &nmdata.Network{
+			Identifier: "net-peer-rules",
+			Net:        net.IPNet{IP: net.IP{100, 64, 0, 0}, Mask: net.CIDRMask(10, 32)},
+			Serial:     1,
+		},
+		AccountSettings: &nmdata.AccountSettingsInfo{},
+		DNSSettings:     &nmdata.DNSSettings{},
+		Peers: map[string]*nmdata.Peer{
+			"peer-s1": peer("peer-s1", source1Key, 1),
+			"peer-s2": peer("peer-s2", source2Key, 2),
+			"peer-p":  peer("peer-p", peerKey, 3),
+		},
+		Groups: map[string]*nmdata.Group{
+			"g-src1": {PublicID: "1", Name: "src1", Peers: []string{"peer-s1"}},
+			"g-src2": {PublicID: "2", Name: "src2", Peers: []string{"peer-s2"}},
+		},
+		Policies: []*nmdata.Policy{{
+			ID: "pol-two-rules", PublicID: "10", Enabled: true,
+			Rules: []*nmdata.PolicyRule{
+				{
+					ID: "rule-a", Enabled: true,
+					Action:               string(types.PolicyTrafficActionAccept),
+					Protocol:             string(types.PolicyRuleProtocolTCP),
+					Sources:              []string{"g-src1"},
+					Ports:                []string{"80"},
+					DestinationResources: []nmdata.Resource{{ID: "peer-p", Type: string(types.ResourceTypePeer)}},
+				},
+				{
+					ID: "rule-b", Enabled: true,
+					Action:               string(types.PolicyTrafficActionDrop),
+					Protocol:             string(types.PolicyRuleProtocolTCP),
+					Sources:              []string{"g-src2"},
+					Ports:                []string{"443"},
+					DestinationResources: []nmdata.Resource{{ID: "peer-p", Type: string(types.ResourceTypePeer)}},
+				},
+			},
+		}},
+		ValidatedPeers: map[string]struct{}{"peer-s1": {}, "peer-s2": {}, "peer-p": {}},
+	}
+
+	components := nmd.GetPeerNetworkMapComponents("peer-p", nmdata.CustomZone{})
+	fullNM := components.Calculate(context.Background())
+	result := decodeForPeer(t, components, peerKey)
+
+	clones := make(map[string]*nmdata.PolicyRule)
+	for _, policy := range result.Components.Policies {
+		for _, rule := range policy.Rules {
+			if rule.DestinationResource.Type == string(types.ResourceTypePeer) && rule.DestinationResource.ID == peerKey {
+				clones[policy.ID] = rule
+			}
+		}
+	}
+	require.Len(t, clones, 2, "each rule targeting the peer must get its own clone")
+	clonePorts := make(map[string]string, len(clones))
+	for id, rule := range clones {
+		require.Len(t, rule.Ports, 1, "clone %s must keep its port", id)
+		clonePorts[rule.Ports[0]] = rule.Action
+	}
+	assert.Equal(t, map[string]string{
+		"80":  string(types.PolicyTrafficActionAccept),
+		"443": string(types.PolicyTrafficActionDrop),
+	}, clonePorts, "both rule ports and actions must survive on distinct clones")
+
+	fullRules := networkmap.ToProtocolFirewallRules(fullNM.FirewallRules, false, false)
+	require.NotEmpty(t, fullRules)
+	assert.ElementsMatch(t, protoFirewallRuleKeys(fullRules),
+		protoFirewallRuleKeys(result.NetworkMap.FirewallRules),
+		"envelope Calculate must match the full components rule set")
+
+	// Both source peers must be present in the destination peer's map.
+	remote := make(map[string]struct{}, len(result.NetworkMap.RemotePeers))
+	for _, rp := range result.NetworkMap.RemotePeers {
+		remote[rp.WgPubKey] = struct{}{}
+	}
+	assert.Contains(t, remote, source1Key)
+	assert.Contains(t, remote, source2Key)
+}
+
+func protoFirewallRuleKeys(rules []*proto.FirewallRule) []string {
+	keys := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		if rule == nil {
+			continue
+		}
+		keys = append(keys, fmt.Sprintf("%s|%d|%d|%d|%s",
+			rule.PeerIP, rule.Direction, rule.Action, rule.Protocol, rule.Port))
+	}
+	return keys
 }
