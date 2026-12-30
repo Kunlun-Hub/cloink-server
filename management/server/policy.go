@@ -7,6 +7,7 @@ import (
 	"github.com/rs/xid"
 	log "github.com/sirupsen/logrus"
 
+	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	"github.com/netbirdio/netbird/management/server/permissions/modules"
 	"github.com/netbirdio/netbird/management/server/permissions/operations"
 	"github.com/netbirdio/netbird/management/server/store"
@@ -221,11 +222,163 @@ func validatePolicy(ctx context.Context, transaction store.Store, accountID stri
 		return nil, err
 	}
 
+	// CLOINK: policy-network-dest — validate and dedupe destination networks/resources.
+	if err = validatePolicyDestinationTargets(ctx, transaction, accountID, policy); err != nil {
+		return nil, err
+	}
+
+	for _, rule := range policy.Rules {
+		if err = validateRuleDestinationCombination(rule); err != nil {
+			return nil, err
+		}
+	}
+
 	if policy.SourcePostureChecks != nil {
 		policy.SourcePostureChecks = getValidPostureCheckIDs(postureChecks, policy.SourcePostureChecks)
 	}
 
 	return existingPolicy, nil
+}
+
+// validateRuleDestinationCombination rejects mixing the new network or non-peer
+// resource destinations with destination groups or destination users. Peer
+// entries in DestinationResources may still union with groups and users, and the
+// legacy DestinationResource field keeps its existing API-level exclusivity.
+// CLOINK: policy-network-dest.
+func validateRuleDestinationCombination(rule *types.PolicyRule) error {
+	hasNonPeerTarget := len(rule.DestinationNetworks) > 0 || destinationResourcesHaveNonPeer(rule.DestinationResources)
+	if hasNonPeerTarget && (len(rule.Destinations) > 0 || len(rule.DestinationsUsers) > 0) {
+		return status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource or destination network")
+	}
+	return nil
+}
+
+func destinationResourcesHaveNonPeer(resources []types.Resource) bool {
+	for _, resource := range resources {
+		if resource.Type != types.ResourceTypePeer {
+			return true
+		}
+	}
+	return false
+}
+
+// validatePolicyDestinationTargets ensures every DestinationNetworks and
+// DestinationResources entry exists in the account and deduplicates the lists.
+// CLOINK: policy-network-dest.
+func validatePolicyDestinationTargets(ctx context.Context, transaction store.Store, accountID string, policy *types.Policy) error {
+	needsNetworks, needsResources, needsPeers := false, false, false
+	for _, rule := range policy.Rules {
+		if rule == nil {
+			continue
+		}
+		if len(rule.DestinationNetworks) > 0 {
+			needsNetworks = true
+		}
+		for _, resource := range rule.DestinationResources {
+			if resource.Type == types.ResourceTypePeer {
+				needsPeers = true
+			} else {
+				needsResources = true
+			}
+		}
+	}
+	if !needsNetworks && !needsResources && !needsPeers {
+		return nil
+	}
+
+	var validNetworks map[string]struct{}
+	if needsNetworks {
+		networks, err := transaction.GetAccountNetworks(ctx, store.LockingStrengthNone, accountID)
+		if err != nil {
+			return err
+		}
+		validNetworks = make(map[string]struct{}, len(networks))
+		for _, network := range networks {
+			if network != nil && network.ID != "" {
+				validNetworks[network.ID] = struct{}{}
+			}
+		}
+	}
+
+	var validResources map[string]*resourceTypes.NetworkResource
+	if needsResources {
+		resources, err := transaction.GetNetworkResourcesByAccountID(ctx, store.LockingStrengthNone, accountID)
+		if err != nil {
+			return err
+		}
+		validResources = make(map[string]*resourceTypes.NetworkResource, len(resources))
+		for _, resource := range resources {
+			if resource != nil && resource.ID != "" {
+				validResources[resource.ID] = resource
+			}
+		}
+	}
+
+	var validPeers map[string]struct{}
+	if needsPeers {
+		peers, err := transaction.GetAccountPeers(ctx, store.LockingStrengthNone, accountID, "", "", "")
+		if err != nil {
+			return err
+		}
+		validPeers = make(map[string]struct{}, len(peers))
+		for _, peer := range peers {
+			if peer != nil && peer.ID != "" {
+				validPeers[peer.ID] = struct{}{}
+			}
+		}
+	}
+
+	for _, rule := range policy.Rules {
+		if rule == nil {
+			continue
+		}
+		if len(rule.DestinationNetworks) > 0 {
+			deduped := make([]string, 0, len(rule.DestinationNetworks))
+			seen := make(map[string]struct{}, len(rule.DestinationNetworks))
+			for _, networkID := range rule.DestinationNetworks {
+				if _, ok := seen[networkID]; ok {
+					continue
+				}
+				if _, ok := validNetworks[networkID]; !ok {
+					return status.Errorf(status.BadRequest, "invalid destination network ID: %s", networkID)
+				}
+				seen[networkID] = struct{}{}
+				deduped = append(deduped, networkID)
+			}
+			rule.DestinationNetworks = deduped
+		}
+		if len(rule.DestinationResources) > 0 {
+			deduped := make([]types.Resource, 0, len(rule.DestinationResources))
+			seen := make(map[string]struct{}, len(rule.DestinationResources))
+			for _, resource := range rule.DestinationResources {
+				if _, ok := seen[resource.ID]; ok {
+					continue
+				}
+				if resource.Type == types.ResourceTypePeer {
+					if _, ok := validPeers[resource.ID]; !ok {
+						return status.Errorf(status.BadRequest, "invalid destination resource ID: %s", resource.ID)
+					}
+					seen[resource.ID] = struct{}{}
+					deduped = append(deduped, resource)
+					continue
+				}
+				stored, ok := validResources[resource.ID]
+				if !ok {
+					return status.Errorf(status.BadRequest, "invalid destination resource ID: %s", resource.ID)
+				}
+				storedType := types.ResourceType(stored.Type.String())
+				if resource.Type == "" {
+					resource.Type = storedType
+				} else if resource.Type != storedType {
+					return status.Errorf(status.BadRequest, "invalid destination resource type for %s: %s", resource.ID, resource.Type)
+				}
+				seen[resource.ID] = struct{}{}
+				deduped = append(deduped, resource)
+			}
+			rule.DestinationResources = deduped
+		}
+	}
+	return nil
 }
 
 // validatePolicyUsers rejects rule user IDs that do not belong to the account.

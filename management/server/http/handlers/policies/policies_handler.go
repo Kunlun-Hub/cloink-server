@@ -147,12 +147,14 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			ruleID = *rule.Id
 		}
 
-		hasSources := rule.Sources != nil
+		hasSources := rule.Sources != nil && len(*rule.Sources) > 0
 		hasSourceResource := rule.SourceResource != nil
 		hasSourcesUsers := rule.SourcesUsers != nil && len(*rule.SourcesUsers) > 0
 
-		hasDestinations := rule.Destinations != nil
+		hasDestinations := rule.Destinations != nil && len(*rule.Destinations) > 0
 		hasDestinationResource := rule.DestinationResource != nil
+		hasDestinationNetworks := rule.DestinationNetworks != nil && len(*rule.DestinationNetworks) > 0
+		hasDestinationResources := rule.DestinationResources != nil && len(*rule.DestinationResources) > 0
 		hasDestinationsUsers := rule.DestinationsUsers != nil && len(*rule.DestinationsUsers) > 0
 
 		// CLOINK: user-acl — groups, users and a peer resource coexist on one
@@ -162,12 +164,18 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			return
 		}
 
-		if hasDestinationResource && !isPeerRuleResource(rule.DestinationResource) && (hasDestinations || hasDestinationsUsers) {
-			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource"), w)
+		// CLOINK: policy-network-dest — network and multi-resource destinations are
+		// resource-like and stay mutually exclusive with groups and users; a peer
+		// destination resource keeps its legacy union behavior.
+		hasNonPeerDestinationResource := (hasDestinationResource && !isPeerRuleResource(rule.DestinationResource)) ||
+			hasDestinationNetworks || destinationResourcesHaveNonPeerAPI(rule.DestinationResources)
+		if hasNonPeerDestinationResource && (hasDestinations || hasDestinationsUsers) {
+			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "destinations and destination users cannot be combined with a non-peer destination resource or destination network"), w)
 			return
 		}
 
-		if !(hasSources || hasSourceResource || hasSourcesUsers) || !(hasDestinations || hasDestinationResource || hasDestinationsUsers) {
+		hasDestinationTarget := hasDestinations || hasDestinationResource || hasDestinationNetworks || hasDestinationResources || hasDestinationsUsers
+		if !(hasSources || hasSourceResource || hasSourcesUsers) || !hasDestinationTarget {
 			util.WriteError(r.Context(), status.Errorf(status.InvalidArgument, "specify either sources or source resources and destinations or destination resources"), w)
 			return
 		}
@@ -209,6 +217,19 @@ func (h *handler) savePolicy(w http.ResponseWriter, r *http.Request, accountID s
 			destinationResource := &types.Resource{}
 			destinationResource.FromAPIRequest(rule.DestinationResource)
 			pr.DestinationResource = *destinationResource
+		}
+
+		if hasDestinationNetworks {
+			pr.DestinationNetworks = append([]string(nil), (*rule.DestinationNetworks)...)
+		}
+
+		if hasDestinationResources {
+			pr.DestinationResources = make([]types.Resource, 0, len(*rule.DestinationResources))
+			for i := range *rule.DestinationResources {
+				resource := &types.Resource{}
+				resource.FromAPIRequest(&(*rule.DestinationResources)[i])
+				pr.DestinationResources = append(pr.DestinationResources, *resource)
+			}
 		}
 
 		pr.Enabled = rule.Enabled
@@ -392,6 +413,22 @@ func isPeerRuleResource(resource *api.Resource) bool {
 	return resource != nil && resource.Type == api.ResourceTypePeer
 }
 
+// destinationResourcesHaveNonPeerAPI reports whether the list contains any
+// non-peer resource. A list of peer resources may union with destination groups
+// and users; any non-peer entry keeps the resource-like exclusivity.
+// CLOINK: policy-network-dest.
+func destinationResourcesHaveNonPeerAPI(resources *[]api.Resource) bool {
+	if resources == nil {
+		return false
+	}
+	for i := range *resources {
+		if !isPeerRuleResource(&(*resources)[i]) {
+			return true
+		}
+	}
+	return false
+}
+
 func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 	groupsMap := make(map[string]*types.Group)
 	for _, group := range groups {
@@ -419,6 +456,23 @@ func toPolicyResponse(groups []*types.Group, policy *types.Policy) *api.Policy {
 			Action:              api.PolicyRuleAction(r.Action),
 			SourceResource:      r.SourceResource.ToAPIResponse(),
 			DestinationResource: r.DestinationResource.ToAPIResponse(),
+		}
+
+		// CLOINK: policy-network-dest — expose the multi-target destination lists.
+		if len(r.DestinationNetworks) != 0 {
+			destinationNetworks := append([]string(nil), r.DestinationNetworks...)
+			rule.DestinationNetworks = &destinationNetworks
+		}
+		if len(r.DestinationResources) != 0 {
+			destinationResources := make([]api.Resource, 0, len(r.DestinationResources))
+			for i := range r.DestinationResources {
+				if apiResource := r.DestinationResources[i].ToAPIResponse(); apiResource != nil {
+					destinationResources = append(destinationResources, *apiResource)
+				}
+			}
+			if len(destinationResources) != 0 {
+				rule.DestinationResources = &destinationResources
+			}
 		}
 
 		if len(r.AuthorizedGroups) != 0 {

@@ -173,6 +173,7 @@ func TestSqlStore_GetPolicyRulesByResourceID(t *testing.T) {
 	)))
 	require.NoError(t, store.CreatePolicy(ctx, newPolicy("policy-destination", accountID,
 		&types.PolicyRule{ID: "rule-destination", Enabled: true, Sources: []string{"groupA"}, DestinationResource: resource, Action: types.PolicyTrafficActionAccept},
+		&types.PolicyRule{ID: "rule-destination-list", Enabled: true, Sources: []string{"groupA"}, DestinationResources: []types.Resource{resource}, Action: types.PolicyTrafficActionAccept},
 		&types.PolicyRule{ID: "rule-unrelated", Enabled: true, Sources: []string{"groupA"}, Destinations: []string{"groupB"}, Action: types.PolicyTrafficActionAccept},
 	)))
 	require.NoError(t, store.CreatePolicy(ctx, newPolicy("policy-other-account", otherAccountID,
@@ -186,7 +187,7 @@ func TestSqlStore_GetPolicyRulesByResourceID(t *testing.T) {
 	for _, rule := range rules {
 		ruleIDs = append(ruleIDs, rule.ID)
 	}
-	assert.ElementsMatch(t, []string{"rule-source", "rule-destination"}, ruleIDs, "only rules of the account that reference the resource must be returned")
+	assert.ElementsMatch(t, []string{"rule-source", "rule-destination", "rule-destination-list"}, ruleIDs, "only rules of the account that reference the resource must be returned")
 }
 
 func TestSqlStore_PolicyRuleUserListsRoundTrip(t *testing.T) {
@@ -227,4 +228,51 @@ func TestSqlStore_PolicyRuleUserListsRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"user-src-3"}, updated.Rules[0].SourcesUsers)
 	assert.Equal(t, []string{"user-dst-2"}, updated.Rules[0].DestinationsUsers)
+}
+
+func TestSqlStore_PolicyRuleDestinationTargetsRoundTrip(t *testing.T) {
+	store, cleanup, err := NewTestStoreFromSQL(context.Background(), "../testdata/store.sql", t.TempDir())
+	t.Cleanup(cleanup)
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	accountID := "bf1c8084-ba50-4ce7-9439-34653001fc3b"
+
+	policy := &types.Policy{
+		ID:        "policy-dest-targets",
+		AccountID: accountID,
+		Enabled:   true,
+		Rules: []*types.PolicyRule{{
+			ID:                   "rule-dest-targets",
+			Enabled:              true,
+			Sources:              []string{"groupA"},
+			DestinationNetworks:  []string{"net-1", "net-2"},
+			DestinationResources: []types.Resource{{ID: "res-1", Type: types.ResourceTypeHost}},
+			Bidirectional:        true,
+			Action:               types.PolicyTrafficActionAccept,
+		}},
+	}
+	require.NoError(t, store.CreatePolicy(ctx, policy))
+
+	saved, err := store.GetPolicyByID(ctx, LockingStrengthNone, accountID, policy.ID)
+	require.NoError(t, err)
+	require.Len(t, saved.Rules, 1)
+	assert.Equal(t, []string{"net-1", "net-2"}, saved.Rules[0].DestinationNetworks)
+	assert.Equal(t, []types.Resource{{ID: "res-1", Type: types.ResourceTypeHost}}, saved.Rules[0].DestinationResources)
+
+	byResource, err := store.GetPolicyRulesByResourceID(ctx, LockingStrengthNone, accountID, "res-1")
+	require.NoError(t, err)
+	require.Len(t, byResource, 1)
+	assert.Equal(t, policy.ID, byResource[0].PolicyID)
+
+	// The raw policy-rule query used by account loading only runs on pgx
+	// (Postgres); SQLite loads rules through GORM, covered above.
+	if store.pgxPool() == nil {
+		return
+	}
+	rawRules, err := store.getPolicyRules(ctx, []string{policy.ID})
+	require.NoError(t, err)
+	require.Len(t, rawRules, 1)
+	assert.Equal(t, []string{"net-1", "net-2"}, rawRules[0].DestinationNetworks)
+	assert.Equal(t, []types.Resource{{ID: "res-1", Type: types.ResourceTypeHost}}, rawRules[0].DestinationResources)
 }

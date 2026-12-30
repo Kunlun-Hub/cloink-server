@@ -949,6 +949,12 @@ func ruleHasDestination(rule *PolicyRule, peerID, peerUserID string, peerGroupID
 	if rule.DestinationResource.Type == ResourceTypePeer && rule.DestinationResource.ID != "" && rule.DestinationResource.ID == peerID {
 		return true
 	}
+	// CLOINK: policy-network-dest — peer resources in DestinationResources also reach the peer.
+	for _, resource := range rule.DestinationResources {
+		if resource.Type == ResourceTypePeer && resource.ID != "" && resource.ID == peerID {
+			return true
+		}
+	}
 
 	for _, groupID := range rule.Destinations {
 		if _, ok := peerGroupIDs[groupID]; ok {
@@ -1041,13 +1047,52 @@ func (a *Account) getNetworkResources(networkID string) []*resourceTypes.Network
 	return resources
 }
 
+// getNetworkResourceByID returns the account's resource with the given ID, or nil.
+func (a *Account) getNetworkResourceByID(resourceID string) *resourceTypes.NetworkResource {
+	for _, resource := range a.NetworkResources {
+		if resource != nil && resource.ID == resourceID {
+			return resource
+		}
+	}
+	return nil
+}
+
+// ruleTargetsNetworkResource reports whether the rule's destination targets the
+// given network resource, either explicitly via DestinationResource/DestinationResources
+// or through a destination group, or dynamically through its DestinationNetworks.
+// CLOINK: policy-network-dest.
+func (a *Account) ruleTargetsNetworkResource(rule *PolicyRule, resourceID, networkID string, resourceGroups []*Group) bool {
+	if rule.DestinationResource.ID == resourceID {
+		return true
+	}
+	for _, res := range rule.DestinationResources {
+		if res.Type != ResourceTypePeer && res.ID == resourceID {
+			return true
+		}
+	}
+	if networkID != "" && slices.Contains(rule.DestinationNetworks, networkID) {
+		return true
+	}
+	for _, group := range resourceGroups {
+		if slices.Contains(rule.Destinations, group.ID) {
+			return true
+		}
+	}
+	return false
+}
+
 // GetPoliciesForNetworkResource retrieves the list of policies that apply to a specific network resource.
-// A policy is deemed applicable if its destination groups include any of the given network resource groups
-// or if its destination resource explicitly matches the provided resource.
+// A policy is deemed applicable if its destination groups include any of the given network resource groups,
+// if its destination resource explicitly matches the provided resource, or if the resource's network is
+// selected in DestinationNetworks.
 func (a *Account) GetPoliciesForNetworkResource(resourceId string) []*Policy {
 	var resourceAppliedPolicies []*Policy
 
 	networkResourceGroups := a.getNetworkResourceGroups(resourceId)
+	networkID := ""
+	if resource := a.getNetworkResourceByID(resourceId); resource != nil {
+		networkID = resource.NetworkID
+	}
 
 	for _, policy := range a.Policies {
 		if policy == nil || !policy.Enabled {
@@ -1058,17 +1103,9 @@ func (a *Account) GetPoliciesForNetworkResource(resourceId string) []*Policy {
 			if rule == nil || !rule.Enabled {
 				continue
 			}
-
-			if rule.DestinationResource.ID == resourceId {
+			if a.ruleTargetsNetworkResource(rule, resourceId, networkID, networkResourceGroups) {
 				resourceAppliedPolicies = append(resourceAppliedPolicies, policy)
 				break
-			}
-
-			for _, group := range networkResourceGroups {
-				if slices.Contains(rule.Destinations, group.ID) {
-					resourceAppliedPolicies = append(resourceAppliedPolicies, policy)
-					break
-				}
 			}
 		}
 	}
@@ -1076,6 +1113,9 @@ func (a *Account) GetPoliciesForNetworkResource(resourceId string) []*Policy {
 	return resourceAppliedPolicies
 }
 
+// GetPoliciesAppliedInNetwork returns the IDs of the enabled policies whose rules
+// target the network directly via DestinationNetworks or any of its resources.
+// CLOINK: policy-network-dest.
 func (a *Account) GetPoliciesAppliedInNetwork(networkID string) []string {
 	networkResources := a.getNetworkResources(networkID)
 
@@ -1084,6 +1124,20 @@ func (a *Account) GetPoliciesAppliedInNetwork(networkID string) []string {
 		resourceAppliedPolicies := a.GetPoliciesForNetworkResource(resource.ID)
 		for _, policy := range resourceAppliedPolicies {
 			policiesIDs[policy.ID] = struct{}{}
+		}
+	}
+	for _, policy := range a.Policies {
+		if policy == nil || !policy.Enabled {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule == nil || !rule.Enabled {
+				continue
+			}
+			if slices.Contains(rule.DestinationNetworks, networkID) {
+				policiesIDs[policy.ID] = struct{}{}
+				break
+			}
 		}
 	}
 

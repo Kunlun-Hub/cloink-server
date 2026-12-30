@@ -393,8 +393,8 @@ func (nmd *NetworkMapData) getPeersGroupsPoliciesRoutes(
 
 			sources, destinations := nmd.ruleAdmissions(policy, i)
 			// CLOINK: user-acl — each side unions groups, users and the resource.
-			peerInSources := nmd.sideAdmitsPeer(rule.Sources, rule.SourcesUsers, rule.SourceResource, policy.SourcePostureChecks, peerID, peerGroupSet)
-			peerInDestinations := nmd.sideAdmitsPeer(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, nil, peerID, peerGroupSet)
+			peerInSources := nmd.sideAdmitsPeer(rule.Sources, rule.SourcesUsers, rule.SourceResource, nil, policy.SourcePostureChecks, peerID, peerGroupSet)
+			peerInDestinations := nmd.sideAdmitsPeer(rule.Destinations, rule.DestinationsUsers, rule.DestinationResource, rule.DestinationResources, nil, peerID, peerGroupSet)
 
 			if peerInSources {
 				policyRelevant = true
@@ -523,6 +523,16 @@ func (nmd *NetworkMapData) appendPeerResource(peerIDs []string, resource nmdata.
 	}
 	if nmd.admitPolicyPeer(resource.ID, sourcePostureChecksIDs, postureFailedPeers) {
 		return append(peerIDs, resource.ID)
+	}
+	return peerIDs
+}
+
+// appendPeerResources appends every peer-typed resource in resources.
+// CLOINK: policy-network-dest.
+func (nmd *NetworkMapData) appendPeerResources(peerIDs []string, resources []nmdata.Resource,
+	sourcePostureChecksIDs []string, postureFailedPeers *map[string]map[string]struct{}) []string {
+	for _, resource := range resources {
+		peerIDs = nmd.appendPeerResource(peerIDs, resource, sourcePostureChecksIDs, postureFailedPeers)
 	}
 	return peerIDs
 }

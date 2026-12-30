@@ -619,6 +619,34 @@ func ruleSideResource(rule *types.PolicyRule, side policySide) types.Resource {
 	return rule.SourceResource
 }
 
+// ruleSidePeerResources returns the peer-typed resources on the given side:
+// SourceResource on the source side, and DestinationResource plus any peer-typed
+// DestinationResources entries on the destination side. CLOINK: policy-network-dest.
+func ruleSidePeerResources(rule *types.PolicyRule, side policySide) []types.Resource {
+	var resources []types.Resource
+	res := ruleSideResource(rule, side)
+	if res.Type == types.ResourceTypePeer && res.ID != "" {
+		resources = append(resources, res)
+	}
+	if side == sideDestination {
+		for _, extra := range rule.DestinationResources {
+			if extra.Type == types.ResourceTypePeer && extra.ID != "" {
+				resources = append(resources, extra)
+			}
+		}
+	}
+	return resources
+}
+
+func anyPeerResourceInSet(resources []types.Resource, set map[string]struct{}) bool {
+	for _, res := range resources {
+		if isDirectPeerInSet(res, set) {
+			return true
+		}
+	}
+	return false
+}
+
 // foldPolicySide folds one side of a policy down to affected peers: its groups
 // (resolved to members in expand) and its direct peer. When the side is the
 // DESTINATION and references a network resource (directly or via a destination
@@ -632,8 +660,7 @@ func (r *resolver) foldPolicySide(policy *types.Policy, side policySide) {
 	}
 	for _, rule := range policy.Rules {
 		addAll(r.affectedGroups, ruleSideGroups(rule, side))
-		res := ruleSideResource(rule, side)
-		if res.Type == types.ResourceTypePeer && res.ID != "" {
+		for _, res := range ruleSidePeerResources(rule, side) {
 			r.affectedPeers[res.ID] = struct{}{}
 		}
 		// CLOINK: user-acl — fold the peers owned by the side's users.
@@ -686,10 +713,9 @@ func (r *resolver) collectFromPolicies() {
 func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.PolicyRule, side policySide) {
 	nearGroups := ruleSideGroups(rule, side)
 	nearUsers := ruleSideUsers(rule, side)
-	nearResource := ruleSideResource(rule, side)
 
 	matchedByGroup := anyInSet(nearGroups, r.linkGroups)
-	matchedByPeer := isDirectPeerInSet(nearResource, r.changedPeers)
+	matchedByPeer := anyPeerResourceInSet(ruleSidePeerResources(rule, side), r.changedPeers)
 	// CLOINK: user-acl — a changed user or a changed peer's owner matches too.
 	matchedByUser := anyInSet(nearUsers, r.changedUsers) || anyInSet(nearUsers, r.changedPeerUsers)
 	if !matchedByGroup && !matchedByPeer && !matchedByUser {
@@ -724,8 +750,7 @@ func (r *resolver) foldRuleSideIfChanged(policy *types.Policy, rule *types.Polic
 // for a destination side the routers of that rule's destination resources.
 func (r *resolver) foldPolicySideForRule(policy *types.Policy, rule *types.PolicyRule, side policySide) {
 	addAll(r.affectedGroups, ruleSideGroups(rule, side))
-	res := ruleSideResource(rule, side)
-	if res.Type == types.ResourceTypePeer && res.ID != "" {
+	for _, res := range ruleSidePeerResources(rule, side) {
 		r.affectedPeers[res.ID] = struct{}{}
 	}
 	// CLOINK: user-acl — fold the peers owned by the side's users.
@@ -839,7 +864,7 @@ func (r *resolver) collectFromChangedResources(resources []*resourceTypes.Networ
 		}
 		log.WithContext(r.ctx).Tracef("collectFromChangedResources: changed resource %s on network %s (groups %v) -> folding sources of policies targeting it + its network's routers",
 			resource.ID, resource.NetworkID, resource.GroupIDs)
-		r.foldPolicySourcesForResource(resource.ID, resource.GroupIDs)
+		r.foldPolicySourcesForResource(resource.ID, resource.NetworkID, resource.GroupIDs)
 		if resource.NetworkID != "" {
 			r.foldRoutersOnNetworks(map[string]struct{}{resource.NetworkID: {}})
 		}
@@ -847,22 +872,24 @@ func (r *resolver) collectFromChangedResources(resources []*resourceTypes.Networ
 }
 
 // foldPolicySourcesForResource folds the source side of every policy whose
-// destination is the given resource — referenced directly, or via any of the given
-// groups (the resource's own old∪new groups, which captures a detached group).
-func (r *resolver) foldPolicySourcesForResource(resourceID string, groupIDs []string) {
+// destination is the given resource — referenced directly, via the resource's
+// network in DestinationNetworks, or via any of the given groups (the resource's
+// own old∪new groups, which captures a detached group). CLOINK: policy-network-dest.
+func (r *resolver) foldPolicySourcesForResource(resourceID, networkID string, groupIDs []string) {
 	groups := toSet(groupIDs)
 	for _, policy := range r.policies() {
-		if !policyTargetsResourceOrGroups(policy, resourceID, groups) {
+		if !policyTargetsResourceOrGroups(policy, resourceID, networkID, groups) {
 			continue
 		}
-		log.WithContext(r.ctx).Tracef("foldPolicySourcesForResource: policy %s (%s) targets changed resource %s -> folding its source groups/peers", policy.ID, policy.Name, resourceID)
+		log.WithContext(r.ctx).Tracef("foldPolicySourcesForResource: policy %s (%s) targets changed resource %s (network %s) -> folding its source groups/peers", policy.ID, policy.Name, resourceID, networkID)
 		collectPolicySources(policy, r.affectedGroups, r.affectedPeers, r.snap.userPeers)
 	}
 }
 
 // policyTargetsResourceOrGroups reports whether a policy's destination is the given
-// resource directly, or one of the given destination groups.
-func policyTargetsResourceOrGroups(policy *types.Policy, resourceID string, groups map[string]struct{}) bool {
+// resource directly, through its destination network, or through one of the given
+// destination groups. CLOINK: policy-network-dest.
+func policyTargetsResourceOrGroups(policy *types.Policy, resourceID, networkID string, groups map[string]struct{}) bool {
 	if policy == nil {
 		return false
 	}
@@ -871,6 +898,14 @@ func policyTargetsResourceOrGroups(policy *types.Policy, resourceID string, grou
 			continue
 		}
 		if rule.DestinationResource.Type != types.ResourceTypePeer && rule.DestinationResource.ID == resourceID && resourceID != "" {
+			return true
+		}
+		for _, res := range rule.DestinationResources {
+			if res.Type != types.ResourceTypePeer && res.ID == resourceID && resourceID != "" {
+				return true
+			}
+		}
+		if networkID != "" && isInSet(networkID, toSet(rule.DestinationNetworks)) {
 			return true
 		}
 		if anyInSet(rule.Destinations, groups) {
@@ -1182,11 +1217,26 @@ func (r *resolver) foldRoutersForResources(resourceIDs map[string]struct{}) {
 }
 
 // ruleDestinationResourceIDs returns the destination resource IDs of a single rule:
-// the direct DestinationResource plus the resources of its destination groups.
+// the direct DestinationResource, the DestinationResources list, every enabled
+// resource of the DestinationNetworks list, and the resources of its destination groups.
+// CLOINK: policy-network-dest.
 func (r *resolver) ruleDestinationResourceIDs(rule *types.PolicyRule) map[string]struct{} {
 	resourceIDs := make(map[string]struct{})
 	if rule.DestinationResource.Type != types.ResourceTypePeer && rule.DestinationResource.ID != "" {
 		resourceIDs[rule.DestinationResource.ID] = struct{}{}
+	}
+	for _, res := range rule.DestinationResources {
+		if res.Type != types.ResourceTypePeer && res.ID != "" {
+			resourceIDs[res.ID] = struct{}{}
+		}
+	}
+	for _, networkID := range rule.DestinationNetworks {
+		if networkID == "" {
+			continue
+		}
+		for id := range r.networkResourceIDs(networkID) {
+			resourceIDs[id] = struct{}{}
+		}
 	}
 	r.addGroupResourceIDs(toSet(rule.Destinations), resourceIDs)
 	return resourceIDs
@@ -1227,6 +1277,24 @@ func (r *resolver) resourceNetworkIDs(resourceIDs map[string]struct{}) map[strin
 	return networkIDs
 }
 
+// ruleNetworkTargetsAnyResource reports whether any resource ID in resourceIDs
+// belongs to one of the given destination network IDs.
+func (r *resolver) ruleNetworkTargetsAnyResource(networkIDs []string, resourceIDs map[string]struct{}) bool {
+	networkSet := toSet(networkIDs)
+	for _, resource := range r.snap.resources {
+		if resource == nil || resource.NetworkID == "" {
+			continue
+		}
+		if !isInSet(resource.ID, resourceIDs) {
+			continue
+		}
+		if isInSet(resource.NetworkID, networkSet) {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *resolver) policyTargetsResources(policy *types.Policy, resourceIDs map[string]struct{}) bool {
 	if policy == nil {
 		return false
@@ -1237,6 +1305,14 @@ func (r *resolver) policyTargetsResources(policy *types.Policy, resourceIDs map[
 			continue
 		}
 		if rule.DestinationResource.Type != types.ResourceTypePeer && isInSet(rule.DestinationResource.ID, resourceIDs) {
+			return true
+		}
+		for _, res := range rule.DestinationResources {
+			if res.Type != types.ResourceTypePeer && isInSet(res.ID, resourceIDs) {
+				return true
+			}
+		}
+		if len(rule.DestinationNetworks) > 0 && r.ruleNetworkTargetsAnyResource(rule.DestinationNetworks, resourceIDs) {
 			return true
 		}
 		for _, gID := range rule.Destinations {
@@ -1263,6 +1339,24 @@ func (r *resolver) policyTargetsResources(policy *types.Policy, resourceIDs map[
 func (r *resolver) policyDestinationResourceIDs(policies ...*types.Policy) map[string]struct{} {
 	resourceIDs := make(map[string]struct{})
 	destGroupSet := collectPolicyDestinations(resourceIDs, policies...)
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule == nil {
+				continue
+			}
+			for _, networkID := range rule.DestinationNetworks {
+				if networkID == "" {
+					continue
+				}
+				for id := range r.networkResourceIDs(networkID) {
+					resourceIDs[id] = struct{}{}
+				}
+			}
+		}
+	}
 	r.addGroupResourceIDs(destGroupSet, resourceIDs)
 	return resourceIDs
 }
@@ -1279,6 +1373,11 @@ func collectPolicyDestinations(resourceIDs map[string]struct{}, policies ...*typ
 			addAll(destGroupSet, rule.Destinations)
 			if rule.DestinationResource.Type != types.ResourceTypePeer && rule.DestinationResource.ID != "" {
 				resourceIDs[rule.DestinationResource.ID] = struct{}{}
+			}
+			for _, res := range rule.DestinationResources {
+				if res.Type != types.ResourceTypePeer && res.ID != "" {
+					resourceIDs[res.ID] = struct{}{}
+				}
 			}
 		}
 	}

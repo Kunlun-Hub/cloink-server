@@ -148,6 +148,12 @@ func peerInDestinations(c *types.NetworkMapComponents, rule *nmdata.PolicyRule, 
 	if rule.DestinationResource.Type == string(types.ResourceTypePeer) && rule.DestinationResource.ID != "" && rule.DestinationResource.ID == peerID {
 		return true
 	}
+	// CLOINK: policy-network-dest — DestinationResources may name additional peer resources.
+	for _, resource := range rule.DestinationResources {
+		if resource.Type == string(types.ResourceTypePeer) && resource.ID != "" && resource.ID == peerID {
+			return true
+		}
+	}
 	for _, groupID := range rule.Destinations {
 		if c.IsPeerInGroup(peerID, groupID) {
 			return true

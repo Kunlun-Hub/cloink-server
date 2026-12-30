@@ -183,7 +183,7 @@ func readFromTx(ctx context.Context, tx NetworkMapDBStoreConn, accountId string,
 	if err != nil {
 		return rollbackAndReturnError(ctx, tx, fmt.Errorf("failed to get peers: %w", err))
 	}
-	policies, policyToDestinationResourceIdx, policyToDestinationGroupIdx, err := tx.GetPolicies(ctx, accountId)
+	policies, policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx, err := tx.GetPolicies(ctx, accountId)
 	if err != nil {
 		return rollbackAndReturnError(ctx, tx, fmt.Errorf("failed to get policies: %w", err))
 	}
@@ -221,7 +221,7 @@ func readFromTx(ctx context.Context, tx NetworkMapDBStoreConn, accountId string,
 	}
 
 	resourcePolicies := buildResourcePolicies(
-		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
+		networkResources, policies, resourceToGroupIdx, policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx)
 
 	toret := networkmap.NetworkMapData{
 		AccountSettings:                &acctSettings,
@@ -280,7 +280,8 @@ func buildResourcePolicies(networkResources []nmdata.NetworkResource,
 	policies []nmdata.Policy,
 	resourceToGroupIdx map[string]map[string]any,
 	policyToDestinationResourceIdx map[string]map[string]any,
-	policyToDestinationGroupIdx map[string]map[string]any) map[string][]*nmdata.Policy {
+	policyToDestinationGroupIdx map[string]map[string]any,
+	policyToDestinationNetworkIdx map[string]map[string]any) map[string][]*nmdata.Policy {
 
 	resourcePolicies := make(map[string][]*nmdata.Policy)
 	for _, resource := range networkResources {
@@ -295,6 +296,14 @@ func buildResourcePolicies(networkResources []nmdata.NetworkResource,
 			if _, ok := policyToDestinationResourceIdx[policy.ID][resource.ID]; ok {
 				resourcePolicies[resource.ID] = append(resourcePolicies[resource.ID], &policy) // TODO (dmitri) maybe use public id?
 				continue
+			}
+			// CLOINK: policy-network-dest — a selected destination network expands to
+			// every enabled resource in it dynamically.
+			if resource.NetworkID != "" {
+				if _, ok := policyToDestinationNetworkIdx[policy.ID][resource.NetworkID]; ok {
+					resourcePolicies[resource.ID] = append(resourcePolicies[resource.ID], &policy)
+					continue
+				}
 			}
 			if groupIds, ok := policyToDestinationGroupIdx[policy.ID]; ok {
 				for networkResourceGroup := range networkResourceGroups {

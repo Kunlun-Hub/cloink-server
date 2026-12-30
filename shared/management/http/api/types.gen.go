@@ -4925,6 +4925,12 @@ type PolicyRule struct {
 	Description         *string   `json:"description,omitempty"`
 	DestinationResource *Resource `json:"destinationResource,omitempty"`
 
+	// DestinationNetworks Policy rule destination network IDs. Every enabled resource in the selected networks is targeted dynamically.
+	DestinationNetworks *[]string `json:"destination_networks,omitempty"`
+
+	// DestinationResources Policy rule destination resources (multi-select).
+	DestinationResources *[]Resource `json:"destination_resources,omitempty"`
+
 	// Destinations Policy rule destination group IDs
 	Destinations *[]GroupMinimum `json:"destinations,omitempty"`
 
@@ -5013,6 +5019,12 @@ type PolicyRuleUpdate struct {
 	// Description Policy rule friendly description
 	Description         *string   `json:"description,omitempty"`
 	DestinationResource *Resource `json:"destinationResource,omitempty"`
+
+	// DestinationNetworks Policy rule destination network IDs. Every enabled resource in the selected networks is targeted dynamically.
+	DestinationNetworks *[]string `json:"destination_networks,omitempty"`
+
+	// DestinationResources Policy rule destination resources (multi-select).
+	DestinationResources *[]Resource `json:"destination_resources,omitempty"`
 
 	// Destinations Policy rule destination group IDs
 	Destinations *[]string `json:"destinations,omitempty"`

@@ -36,12 +36,16 @@ type PolicyRule struct {
 	DestinationsUsers   []string
 	SourceResource      Resource
 	DestinationResource Resource
-	Ports               []string
-	PortRanges          []RulePortRange
-	AuthorizedGroups    map[string][]string
-	AuthorizedUser      string
-	SessionPubKey       string
-	SessionDisplayName  string
+	// CLOINK: policy-network-dest — server-side destination targets; the wire
+	// carries their per-resource expansion through ResourcePoliciesMap instead.
+	DestinationNetworks  []string
+	DestinationResources []Resource
+	Ports                []string
+	PortRanges           []RulePortRange
+	AuthorizedGroups     map[string][]string
+	AuthorizedUser       string
+	SessionPubKey        string
+	SessionDisplayName   string
 }
 
 // RulePortRange is the slim twin of types.RulePortRange.

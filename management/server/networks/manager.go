@@ -10,6 +10,7 @@ import (
 	"github.com/netbirdio/netbird/management/server/activity"
 	"github.com/netbirdio/netbird/management/server/affectedpeers"
 	"github.com/netbirdio/netbird/management/server/networks/resources"
+	resourceTypes "github.com/netbirdio/netbird/management/server/networks/resources/types"
 	"github.com/netbirdio/netbird/management/server/networks/routers"
 	"github.com/netbirdio/netbird/management/server/networks/types"
 	"github.com/netbirdio/netbird/management/server/permissions"
@@ -163,6 +164,10 @@ func (m *managerImpl) DeleteNetwork(ctx context.Context, accountID, userID, netw
 			return fmt.Errorf("failed to get routers in network: %w", err)
 		}
 
+		if err = validateNetworkDeleteReferences(ctx, transaction, accountID, networkID, resources); err != nil {
+			return err
+		}
+
 		var lerr error
 		if snap, lerr = affectedpeers.Load(ctx, transaction, accountID, change); lerr != nil {
 			return lerr
@@ -212,6 +217,41 @@ func (m *managerImpl) DeleteNetwork(ctx context.Context, accountID, userID, netw
 
 	m.accountManager.ExpandAndUpdateAffected(ctx, accountID, snap, change, nbtypes.UpdateReason{Resource: nbtypes.UpdateResourceNetwork, Operation: nbtypes.UpdateOperationDelete})
 
+	return nil
+}
+
+// validateNetworkDeleteReferences refuses to delete a network that a policy targets
+// via DestinationNetworks, or whose resources a policy targets directly.
+// CLOINK: policy-network-dest.
+func validateNetworkDeleteReferences(ctx context.Context, transaction store.Store, accountID, networkID string, resources []*resourceTypes.NetworkResource) error {
+	policies, err := transaction.GetAccountPolicies(ctx, store.LockingStrengthNone, accountID)
+	if err != nil {
+		return fmt.Errorf("failed to get policies: %w", err)
+	}
+	resourceIDs := make([]string, 0, len(resources))
+	for _, resource := range resources {
+		if resource != nil && resource.ID != "" {
+			resourceIDs = append(resourceIDs, resource.ID)
+		}
+	}
+	for _, policy := range policies {
+		if policy == nil {
+			continue
+		}
+		for _, rule := range policy.Rules {
+			if rule == nil {
+				continue
+			}
+			if rule.TargetsNetwork(networkID) {
+				return status.Errorf(status.PreconditionFailed, "network %s is in use by policy %s", networkID, policy.Name)
+			}
+			for _, resourceID := range resourceIDs {
+				if rule.TargetsResource(resourceID) {
+					return status.Errorf(status.PreconditionFailed, "network %s is in use by policy %s", networkID, policy.Name)
+				}
+			}
+		}
+	}
 	return nil
 }
 

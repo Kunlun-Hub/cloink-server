@@ -40,7 +40,7 @@ type NetworkMapDBStoreConn interface { //nolint:revive // established name acros
 	GetGroups(ctx context.Context, accountId string) ([]nmdata.Group, map[string]map[string]any, error)
 	GetDomains(ctx context.Context, accountId string) ([]Domain, error)
 	GetPeers(ctx context.Context, accountId string) ([]nmdata.Peer, map[string][]*nmdata.Peer, error)
-	GetPolicies(ctx context.Context, accountId string) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, error)
+	GetPolicies(ctx context.Context, accountId string) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, map[string]map[string]any, error)
 	GetRoutes(ctx context.Context, accountId string) ([]nmdata.Route, error)
 	GetNameServerGroups(ctx context.Context, accountId string) ([]nmdata.NameServerGroup, error)
 	GetNetworkResources(ctx context.Context, accountId string) ([]nmdata.NetworkResource, error)
@@ -263,16 +263,19 @@ type Policy struct {
 	Sources             []byte         `nmap:"skip,json"`
 	Destinations        []byte         `nmap:"skip,json"`
 	// CLOINK: user-acl — persisted user-scoped rule sides.
-	SourcesUsers        []byte         `nmap:"skip,json"`
-	DestinationsUsers   []byte         `nmap:"skip,json"`
-	SourceResource      []byte         `nmap:"skip,json"`
-	DestinationResource []byte         `nmap:"skip,json"`
-	Ports               []byte         `nmap:"skip,json"`
-	PortRanges          []byte         `nmap:"skip,json"`
-	AuthorizedGroups    []byte         `nmap:"skip,json"`
-	AuthorizedUser      sql.NullString `nmap:"skip"`
-	SessionPubKey       sql.NullString `nmap:"skip"`
-	SessionDisplayName  sql.NullString `nmap:"skip"`
+	SourcesUsers        []byte `nmap:"skip,json"`
+	DestinationsUsers   []byte `nmap:"skip,json"`
+	SourceResource      []byte `nmap:"skip,json"`
+	DestinationResource []byte `nmap:"skip,json"`
+	// CLOINK: policy-network-dest — persisted destination network/resource lists.
+	DestinationNetworks  []byte         `nmap:"skip,json"`
+	DestinationResources []byte         `nmap:"skip,json"`
+	Ports                []byte         `nmap:"skip,json"`
+	PortRanges           []byte         `nmap:"skip,json"`
+	AuthorizedGroups     []byte         `nmap:"skip,json"`
+	AuthorizedUser       sql.NullString `nmap:"skip"`
+	SessionPubKey        sql.NullString `nmap:"skip"`
+	SessionDisplayName   sql.NullString `nmap:"skip"`
 }
 
 // Depending on db interface LastLogin contains time in different formats:
@@ -499,19 +502,20 @@ func ConvertToNmdataPeers(peers []Peer) ([]nmdata.Peer, map[string][]*nmdata.Pee
 	return toret, clusterToPeerIdx, nil
 }
 
-func ConvertToNmdataPolicy(policies []Policy) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, error) {
+func ConvertToNmdataPolicy(policies []Policy) ([]nmdata.Policy, map[string]map[string]any, map[string]map[string]any, map[string]map[string]any, error) {
 	toret := make([]nmdata.Policy, 0, len(policies))
 	policyToDestinationResourceIdx := make(map[string]map[string]any) // policy id to destination resource id
 	policyToDestinationGroupIdx := make(map[string]map[string]any)    // policy id to destination group id
+	policyToDestinationNetworkIdx := make(map[string]map[string]any)  // policy id to destination network id
 	for _, p := range policies {
-		policy, err := convertPolicyRow(p, policyToDestinationResourceIdx, policyToDestinationGroupIdx)
+		policy, err := convertPolicyRow(p, policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx)
 		if err != nil {
-			return toret, nil, nil, err
+			return toret, nil, nil, nil, err
 		}
 		toret = append(toret, policy)
 	}
 
-	return toret, policyToDestinationResourceIdx, policyToDestinationGroupIdx, nil
+	return toret, policyToDestinationResourceIdx, policyToDestinationGroupIdx, policyToDestinationNetworkIdx, nil
 }
 
 // convertPolicyRow turns one joined policy/rule row into an nmdata.Policy,
@@ -520,7 +524,7 @@ func ConvertToNmdataPolicy(policies []Policy) ([]nmdata.Policy, map[string]map[s
 // The join produces one row per rule, and a policy with no rules still has a
 // row with every rule column NULL, so the rule is only attached when at least
 // one of those columns carried a value.
-func convertPolicyRow(p Policy, resourceIdx, groupIdx map[string]map[string]any) (nmdata.Policy, error) {
+func convertPolicyRow(p Policy, resourceIdx, groupIdx, networkIdx map[string]map[string]any) (nmdata.Policy, error) {
 	policy := nmdata.Policy{}
 	if err := FromSqlTypesToSharedTypes(reflect.ValueOf(&p), reflect.ValueOf(&policy)); err != nil {
 		return nmdata.Policy{}, err
@@ -536,7 +540,7 @@ func convertPolicyRow(p Policy, resourceIdx, groupIdx map[string]map[string]any)
 		return policyRule
 	}
 
-	if err := decodePolicyRuleColumns(p, pr, resourceIdx, groupIdx); err != nil {
+	if err := decodePolicyRuleColumns(p, pr, resourceIdx, groupIdx, networkIdx); err != nil {
 		return nmdata.Policy{}, err
 	}
 
@@ -551,7 +555,7 @@ func convertPolicyRow(p Policy, resourceIdx, groupIdx map[string]map[string]any)
 // decodePolicyRuleColumns reads the rule columns of a joined row onto the rule
 // pr allocates on first use, and records the row's enabled destinations in the
 // two indexes.
-func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx, groupIdx map[string]map[string]any) error {
+func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx, groupIdx, networkIdx map[string]map[string]any) error {
 	ruleEnabled := p.RuleEnabled.Valid && p.RuleEnabled.Bool
 
 	for _, col := range []struct {
@@ -565,6 +569,9 @@ func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx
 		{p.DestinationsUsers, func() any { return &pr().DestinationsUsers }},
 		{p.SourceResource, func() any { return &pr().SourceResource }},
 		{p.DestinationResource, func() any { return &pr().DestinationResource }},
+		// CLOINK: policy-network-dest — decode the destination network/resource lists.
+		{p.DestinationNetworks, func() any { return &pr().DestinationNetworks }},
+		{p.DestinationResources, func() any { return &pr().DestinationResources }},
 		{p.Ports, func() any { return &pr().Ports }},
 		{p.PortRanges, func() any { return &pr().PortRanges }},
 		{p.AuthorizedGroups, func() any { return &pr().AuthorizedGroups }},
@@ -610,11 +617,34 @@ func decodePolicyRuleColumns(p Policy, pr func() *nmdata.PolicyRule, resourceIdx
 			groupIdx[p.ID][dst] = struct{}{}
 		}
 	}
-	if len(p.DestinationResource) > 0 {
+	if len(p.DestinationResource) > 0 && pr().DestinationResource.ID != "" {
 		if _, ok := resourceIdx[p.ID]; !ok {
 			resourceIdx[p.ID] = make(map[string]any)
 		}
 		resourceIdx[p.ID][pr().DestinationResource.ID] = struct{}{}
+	}
+	// CLOINK: policy-network-dest — index the multi-target destination lists.
+	if len(p.DestinationResources) > 0 {
+		for _, res := range pr().DestinationResources {
+			if res.ID == "" || res.Type == string(types.ResourceTypePeer) {
+				continue
+			}
+			if _, ok := resourceIdx[p.ID]; !ok {
+				resourceIdx[p.ID] = make(map[string]any)
+			}
+			resourceIdx[p.ID][res.ID] = struct{}{}
+		}
+	}
+	if len(p.DestinationNetworks) > 0 {
+		for _, networkID := range pr().DestinationNetworks {
+			if networkID == "" {
+				continue
+			}
+			if _, ok := networkIdx[p.ID]; !ok {
+				networkIdx[p.ID] = make(map[string]any)
+			}
+			networkIdx[p.ID][networkID] = struct{}{}
+		}
 	}
 	return nil
 }

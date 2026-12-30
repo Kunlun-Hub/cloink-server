@@ -85,6 +85,7 @@ func EncodeNetworkMapEnvelope(in ComponentsEnvelopeInput) *proto.NetworkMapEnvel
 	// policies + resource-only policies) so encodeResourcePoliciesMap can
 	// translate every *Policy pointer to a wire index.
 	allPolicies := unionPolicies(c.Policies, c.ResourcePoliciesMap)
+	allPolicies = enc.expandNetworkTargetPolicies(allPolicies, c.ResourcePoliciesMap)
 	policies := enc.encodePolicies(allPolicies)
 
 	// Phase 3: emit. Order of struct field expressions no longer matters:
@@ -138,6 +139,12 @@ type componentEncoder struct {
 	peers     []*proto.PeerCompact
 
 	networkIdToPublicId map[string]string
+
+	// CLOINK: policy-network-dest — per-resource wire clones for policies whose
+	// destination is a network or resource list. Old clients rebuild
+	// ResourcePoliciesMap from PolicyCompact.DestinationResource, so each covered
+	// resource needs a pinned clone or legacy policies overwrite the wire map.
+	resourcePolicyClones map[string]map[*nmdata.Policy][]*nmdata.Policy
 }
 
 func newComponentEncoder(c *types.NetworkMapComponents) *componentEncoder {
@@ -192,6 +199,220 @@ func (e *componentEncoder) indexAllNetworkResources() {
 		}
 		e.networkIdToPublicId[r.ID] = r.PublicID
 	}
+}
+
+// expandNetworkTargetPolicies appends a resource-pinned clone of every policy
+// that reaches a resource through DestinationNetworks or DestinationResources
+// instead of DestinationResource. The clone carries DestinationResource set to
+// the covered resource so clients that rebuild ResourcePoliciesMap from
+// PolicyCompact rules (decode.go Phase 8b, including released v0.84/v0.85
+// clients) keep the policy alongside any legacy resource policy. The original
+// policy stays in the wire list for peer-side processing. CLOINK:
+// policy-network-dest.
+func (e *componentEncoder) expandNetworkTargetPolicies(allPolicies []*nmdata.Policy, rpm map[string][]*nmdata.Policy) []*nmdata.Policy {
+	expanded := append([]*nmdata.Policy(nil), allPolicies...)
+	expanded = append(expanded, e.expandPeerDestinationPolicies(allPolicies)...)
+	if len(rpm) == 0 {
+		return expanded
+	}
+	e.resourcePolicyClones = make(map[string]map[*nmdata.Policy][]*nmdata.Policy)
+
+	resourcesByID := make(map[string]*nmdata.NetworkResource, len(e.components.NetworkResources))
+	for _, r := range e.components.NetworkResources {
+		if r == nil || !r.Enabled || r.ID == "" || r.PublicID == "" {
+			continue
+		}
+		resourcesByID[r.ID] = r
+	}
+
+	for resourceXID, policies := range rpm {
+		resource := resourcesByID[resourceXID]
+		if resource == nil {
+			continue
+		}
+		for _, policy := range policies {
+			if policy == nil || !policy.Enabled {
+				continue
+			}
+			clones := buildResourcePinnedPolicyClones(policy, resource)
+			if len(clones) == 0 {
+				continue
+			}
+			if e.resourcePolicyClones[resourceXID] == nil {
+				e.resourcePolicyClones[resourceXID] = make(map[*nmdata.Policy][]*nmdata.Policy)
+			}
+			e.resourcePolicyClones[resourceXID][policy] = clones
+			expanded = append(expanded, clones...)
+		}
+	}
+	return expanded
+}
+
+// buildResourcePinnedPolicyClones returns one clone per enabled rule of policy
+// that targets resource through DestinationResources or DestinationNetworks and
+// does not already name it in DestinationResource. CLOINK: policy-network-dest.
+func buildResourcePinnedPolicyClones(policy *nmdata.Policy, resource *nmdata.NetworkResource) []*nmdata.Policy {
+	matching := make([]int, 0, len(policy.Rules))
+	for i, rule := range policy.Rules {
+		if rule == nil || !rule.Enabled {
+			continue
+		}
+		if rule.DestinationResource.ID == resource.ID {
+			continue
+		}
+		if !ruleTargetsResourceByList(rule, resource) {
+			continue
+		}
+		matching = append(matching, i)
+	}
+	if len(matching) == 0 {
+		return nil
+	}
+
+	clones := make([]*nmdata.Policy, 0, len(matching))
+	for _, idx := range matching {
+		rule := policy.Rules[idx]
+		cloneID := resourcePinnedPolicyID(policy, resource, idx, len(matching) > 1)
+		cloneRule := *rule
+		cloneRule.ID = cloneID
+		cloneRule.PolicyID = cloneID
+		cloneRule.DestinationResource = nmdata.Resource{ID: resource.ID, Type: resource.Type}
+		clones = append(clones, &nmdata.Policy{
+			ID:                  cloneID,
+			PublicID:            cloneID,
+			Enabled:             policy.Enabled,
+			SourcePostureChecks: policy.SourcePostureChecks,
+			Rules:               []*nmdata.PolicyRule{&cloneRule},
+		})
+	}
+	return clones
+}
+
+// expandPeerDestinationPolicies emits a wire clone for every peer-typed entry in
+// DestinationResources. The wire has no list field for destination resources, and
+// a clone pinned to a peer resource through the existing DestinationResource slot
+// lets both current and released clients union the peer with any destination groups
+// or users carried by the original rule. CLOINK: policy-network-dest.
+func (e *componentEncoder) expandPeerDestinationPolicies(allPolicies []*nmdata.Policy) []*nmdata.Policy {
+	type peerCloneCandidate struct {
+		ruleIdx  int
+		rule     *nmdata.PolicyRule
+		resource nmdata.Resource
+	}
+
+	var clones []*nmdata.Policy
+	for _, policy := range allPolicies {
+		if policy == nil || !policy.Enabled {
+			continue
+		}
+		var candidates []peerCloneCandidate
+		peerRuleCounts := make(map[string]int)
+		for ruleIdx, rule := range policy.Rules {
+			if rule == nil || !rule.Enabled {
+				continue
+			}
+			seenInRule := make(map[string]struct{})
+			for _, resource := range rule.DestinationResources {
+				if !isPeerDestinationResource(resource) {
+					continue
+				}
+				if isPeerDestinationResource(rule.DestinationResource) && rule.DestinationResource.ID == resource.ID {
+					continue
+				}
+				if e.ruleDestinationGroupCoversPeer(rule, resource.ID) {
+					continue
+				}
+				if _, seen := seenInRule[resource.ID]; seen {
+					continue
+				}
+				seenInRule[resource.ID] = struct{}{}
+				peerRuleCounts[resource.ID]++
+				candidates = append(candidates, peerCloneCandidate{ruleIdx: ruleIdx, rule: rule, resource: resource})
+			}
+		}
+
+		for _, candidate := range candidates {
+			cloneID := peerPinnedPolicyID(policy, candidate.resource, candidate.ruleIdx, peerRuleCounts[candidate.resource.ID] > 1)
+			cloneRule := *candidate.rule
+			cloneRule.ID = cloneID
+			cloneRule.PolicyID = cloneID
+			cloneRule.DestinationResource = candidate.resource
+			cloneRule.DestinationResources = nil
+			cloneRule.Destinations = nil
+			cloneRule.DestinationsUsers = nil
+			clones = append(clones, &nmdata.Policy{
+				ID:                  cloneID,
+				PublicID:            cloneID,
+				Enabled:             policy.Enabled,
+				SourcePostureChecks: policy.SourcePostureChecks,
+				Rules:               []*nmdata.PolicyRule{&cloneRule},
+			})
+		}
+	}
+	return clones
+}
+
+func (e *componentEncoder) ruleDestinationGroupCoversPeer(rule *nmdata.PolicyRule, peerID string) bool {
+	for _, groupID := range rule.Destinations {
+		group := e.components.Groups[groupID]
+		if group == nil {
+			continue
+		}
+		for _, member := range group.Peers {
+			if member == peerID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isPeerDestinationResource(resource nmdata.Resource) bool {
+	return resource.Type == string(types.ResourceTypePeer) && resource.ID != ""
+}
+
+func peerPinnedPolicyID(policy *nmdata.Policy, resource nmdata.Resource, ruleIdx int, multi bool) string {
+	base := policy.PublicID
+	if base == "" {
+		base = policy.ID
+	}
+	id := base + "_p_" + resource.ID
+	if multi {
+		id += "_" + strconv.Itoa(ruleIdx)
+	}
+	return id
+}
+
+func ruleTargetsResourceByList(rule *nmdata.PolicyRule, resource *nmdata.NetworkResource) bool {
+	for _, res := range rule.DestinationResources {
+		if res.Type == string(types.ResourceTypePeer) {
+			continue
+		}
+		if res.ID == resource.ID {
+			return true
+		}
+	}
+	if resource.NetworkID == "" {
+		return false
+	}
+	for _, networkID := range rule.DestinationNetworks {
+		if networkID == resource.NetworkID {
+			return true
+		}
+	}
+	return false
+}
+
+func resourcePinnedPolicyID(policy *nmdata.Policy, resource *nmdata.NetworkResource, ruleIdx int, multi bool) string {
+	base := policy.PublicID
+	if base == "" {
+		base = policy.ID
+	}
+	id := base + "_r_" + resource.PublicID
+	if multi {
+		id += "_" + strconv.Itoa(ruleIdx)
+	}
+	return id
 }
 
 func (e *componentEncoder) encodeGroups() []*proto.GroupCompact {
@@ -648,6 +869,12 @@ func (e *componentEncoder) encodeResourcePoliciesMap(rpm map[string][]*nmdata.Po
 		ids := make([]string, 0, len(policies))
 		for _, pol := range policies {
 			if pol == nil {
+				continue
+			}
+			if clones := e.resourcePolicyClones[resourceXID][pol]; len(clones) > 0 {
+				for _, clone := range clones {
+					ids = append(ids, clone.PublicID)
+				}
 				continue
 			}
 			ids = append(ids, pol.PublicID)
